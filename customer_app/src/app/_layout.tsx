@@ -1,18 +1,29 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import SplashScreen from "@/components/SplashScreen";
+import {
+  BricolageGrotesque_800ExtraBold,
+  useFonts,
+} from "@expo-google-fonts/bricolage-grotesque";
+import { Stack } from "expo-router";
+import * as NativeSplash from "expo-splash-screen";
+import { useEffect, useState } from "react";
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+NativeSplash.preventAutoHideAsync();
 
-SplashScreen.preventAutoHideAsync();
+export default function RootLayout() {
+  const [fontsLoaded] = useFonts({ BricolageGrotesque_800ExtraBold });
+  const [splashDone, setSplashDone] = useState(false);
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
-  return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
-    </ThemeProvider>
-  );
+  useEffect(() => {
+    if (fontsLoaded) {
+      NativeSplash.hideAsync();
+    }
+  }, [fontsLoaded]);
+
+  if (!fontsLoaded) return null;
+
+  if (!splashDone) {
+    return <SplashScreen onDone={() => setSplashDone(true)} />;
+  }
+
+  return <Stack screenOptions={{ headerShown: false }} />;
 }
