@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { MeController } from './auth/me.controller';
 import { HealthController } from './health/health.controller';
 import { SupabaseModule } from './supabase/supabase.module';
 
@@ -20,7 +21,7 @@ import { SupabaseModule } from './supabase/supabase.module';
     }),
     SupabaseModule,
   ],
-  controllers: [AppController, HealthController],
+  controllers: [AppController, HealthController, MeController],
   providers: [AppService],
 })
 export class AppModule {}
