@@ -18,8 +18,6 @@ export class OrdersService {
   constructor(private readonly supabase: SupabaseService) {}
 
   async checkout(customerId: string, dto: CheckoutDto) {
-    // The app sends only WHAT it wants. Prices, availability and totals
-    // are all worked out inside the database, never taken from the app.
     const { data, error } = await this.supabase.admin.rpc('create_order', {
       p_customer_id: customerId,
       p_vendor_id: dto.vendorId,
@@ -33,12 +31,30 @@ export class OrdersService {
     });
 
     if (error) {
-      // P0001 = a rule our own function raised, safe to show the customer.
       if (error.code === 'P0001') {
         throw new BadRequestException(error.message);
       }
       this.logger.error(`Checkout failed: ${error.code} ${error.message}`);
       throw new InternalServerErrorException('Could not create your order');
+    }
+
+    return data;
+  }
+
+  async payWithCredit(customerId: string, orderId: string) {
+    // Everything happens inside one database function: take the money,
+    // start the 5-minute vendor timer, create the delivery code.
+    const { data, error } = await this.supabase.admin.rpc(
+      'pay_order_with_wallet',
+      { p_order_id: orderId, p_customer_id: customerId },
+    );
+
+    if (error) {
+      if (error.code === 'P0001') {
+        throw new BadRequestException(error.message);
+      }
+      this.logger.error(`Wallet payment failed: ${error.code} ${error.message}`);
+      throw new InternalServerErrorException('Could not complete payment');
     }
 
     return data;
