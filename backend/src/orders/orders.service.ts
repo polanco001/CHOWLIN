@@ -74,4 +74,38 @@ export class OrdersService {
 
     return data;
   }
+
+  async markPreparing(vendorUserId: string, orderId: string) {
+    const { data, error } = await this.supabase.admin.rpc(
+      'mark_order_preparing',
+      { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+    );
+
+    if (error) {
+      if (error.code === 'P0001') {
+        throw new BadRequestException(error.message);
+      }
+      this.logger.error(`Preparing failed: ${error.code} ${error.message}`);
+      throw new InternalServerErrorException('Could not update the order');
+    }
+
+    return data;
+  }
+
+  async markReady(vendorUserId: string, orderId: string) {
+    const { data, error } = await this.supabase.admin.rpc('mark_order_ready', {
+      p_order_id: orderId,
+      p_vendor_user_id: vendorUserId,
+    });
+
+    if (error) {
+      if (error.code === 'P0001') {
+        throw new BadRequestException(error.message);
+      }
+      this.logger.error(`Ready failed: ${error.code} ${error.message}`);
+      throw new InternalServerErrorException('Could not update the order');
+    }
+
+    return data;
+  }
 }

@@ -43,4 +43,24 @@ export class OrdersController {
   ) {
     return this.orders.acceptOrder(req.user.id, orderId);
   }
+
+  @Post(':orderId/preparing')
+  @UseGuards(AuthGuard)
+  @Roles('vendor')
+  preparing(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.orders.markPreparing(req.user.id, orderId);
+  }
+
+  @Post(':orderId/ready')
+  @UseGuards(AuthGuard)
+  @Roles('vendor')
+  ready(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.orders.markReady(req.user.id, orderId);
+  }
 }
