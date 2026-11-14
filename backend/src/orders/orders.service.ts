@@ -42,8 +42,6 @@ export class OrdersService {
   }
 
   async payWithCredit(customerId: string, orderId: string) {
-    // Everything happens inside one database function: take the money,
-    // start the 5-minute vendor timer, create the delivery code.
     const { data, error } = await this.supabase.admin.rpc(
       'pay_order_with_wallet',
       { p_order_id: orderId, p_customer_id: customerId },
@@ -55,6 +53,23 @@ export class OrdersService {
       }
       this.logger.error(`Wallet payment failed: ${error.code} ${error.message}`);
       throw new InternalServerErrorException('Could not complete payment');
+    }
+
+    return data;
+  }
+
+  async acceptOrder(vendorUserId: string, orderId: string) {
+    const { data, error } = await this.supabase.admin.rpc('accept_order', {
+      p_order_id: orderId,
+      p_vendor_user_id: vendorUserId,
+    });
+
+    if (error) {
+      if (error.code === 'P0001') {
+        throw new BadRequestException(error.message);
+      }
+      this.logger.error(`Accept failed: ${error.code} ${error.message}`);
+      throw new InternalServerErrorException('Could not accept the order');
     }
 
     return data;

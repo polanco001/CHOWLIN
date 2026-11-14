@@ -33,4 +33,14 @@ export class OrdersController {
   ) {
     return this.orders.payWithCredit(req.user.id, orderId);
   }
+
+  @Post(':orderId/accept')
+  @UseGuards(AuthGuard)
+  @Roles('vendor')
+  accept(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.orders.acceptOrder(req.user.id, orderId);
+  }
 }
