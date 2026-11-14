@@ -1,0 +1,18 @@
+import { Body, Controller, Post, Req, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
+import type { AuthUser } from '../auth/auth.guard';
+import { Roles } from '../auth/roles.decorator';
+import { CheckoutDto } from './checkout.dto';
+import { OrdersService } from './orders.service';
+
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+
+  @Post('checkout')
+  @UseGuards(AuthGuard)
+  @Roles('customer')
+  checkout(@Req() req: { user: AuthUser }, @Body() dto: CheckoutDto) {
+    return this.orders.checkout(req.user.id, dto);
+  }
+}

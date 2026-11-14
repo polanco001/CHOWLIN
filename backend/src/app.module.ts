@@ -4,6 +4,8 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { MeController } from './auth/me.controller';
 import { HealthController } from './health/health.controller';
+import { OrdersController } from './orders/orders.controller';
+import { OrdersService } from './orders/orders.service';
 import { SupabaseModule } from './supabase/supabase.module';
 
 @Module({
@@ -21,7 +23,7 @@ import { SupabaseModule } from './supabase/supabase.module';
     }),
     SupabaseModule,
   ],
-  controllers: [AppController, HealthController, MeController],
-  providers: [AppService],
+  controllers: [AppController, HealthController, MeController, OrdersController],
+  providers: [AppService, OrdersService],
 })
 export class AppModule {}
