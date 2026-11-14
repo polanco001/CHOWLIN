@@ -17,95 +17,111 @@ export class OrdersService {
 
   constructor(private readonly supabase: SupabaseService) {}
 
-  async checkout(customerId: string, dto: CheckoutDto) {
-    const { data, error } = await this.supabase.admin.rpc('create_order', {
-      p_customer_id: customerId,
-      p_vendor_id: dto.vendorId,
-      p_items: dto.items.map((i) => ({
-        menu_item_id: i.menuItemId,
-        quantity: i.quantity,
-      })),
-      p_delivery_address: dto.deliveryAddress,
-      p_delivery_note: dto.deliveryNote ?? null,
-      p_delivery_fee_kobo: FLAT_DELIVERY_FEE_KOBO,
-    });
+  // One helper for every database call. Business-rule errors (P0001)
+  // become 400s. A wrong code comes back as ok:false and becomes a 400 too.
+  private async call(
+    fn: string,
+    args: Record<string, unknown>,
+    failMessage: string,
+  ) {
+    const { data, error } = await this.supabase.admin.rpc(fn, args);
 
     if (error) {
       if (error.code === 'P0001') {
         throw new BadRequestException(error.message);
       }
-      this.logger.error(`Checkout failed: ${error.code} ${error.message}`);
-      throw new InternalServerErrorException('Could not create your order');
+      this.logger.error(`${fn} failed: ${error.code} ${error.message}`);
+      throw new InternalServerErrorException(failMessage);
+    }
+
+    if (data && data.ok === false) {
+      throw new BadRequestException(
+        `${data.error}. Attempts left: ${data.attempts_left}`,
+      );
     }
 
     return data;
   }
 
-  async payWithCredit(customerId: string, orderId: string) {
-    const { data, error } = await this.supabase.admin.rpc(
+  checkout(customerId: string, dto: CheckoutDto) {
+    return this.call(
+      'create_order',
+      {
+        p_customer_id: customerId,
+        p_vendor_id: dto.vendorId,
+        p_items: dto.items.map((i) => ({
+          menu_item_id: i.menuItemId,
+          quantity: i.quantity,
+        })),
+        p_delivery_address: dto.deliveryAddress,
+        p_delivery_note: dto.deliveryNote ?? null,
+        p_delivery_fee_kobo: FLAT_DELIVERY_FEE_KOBO,
+      },
+      'Could not create your order',
+    );
+  }
+
+  payWithCredit(customerId: string, orderId: string) {
+    return this.call(
       'pay_order_with_wallet',
       { p_order_id: orderId, p_customer_id: customerId },
+      'Could not complete payment',
     );
-
-    if (error) {
-      if (error.code === 'P0001') {
-        throw new BadRequestException(error.message);
-      }
-      this.logger.error(`Wallet payment failed: ${error.code} ${error.message}`);
-      throw new InternalServerErrorException('Could not complete payment');
-    }
-
-    return data;
   }
 
-  async acceptOrder(vendorUserId: string, orderId: string) {
-    const { data, error } = await this.supabase.admin.rpc('accept_order', {
-      p_order_id: orderId,
-      p_vendor_user_id: vendorUserId,
-    });
-
-    if (error) {
-      if (error.code === 'P0001') {
-        throw new BadRequestException(error.message);
-      }
-      this.logger.error(`Accept failed: ${error.code} ${error.message}`);
-      throw new InternalServerErrorException('Could not accept the order');
-    }
-
-    return data;
+  acceptOrder(vendorUserId: string, orderId: string) {
+    return this.call(
+      'accept_order',
+      { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+      'Could not accept the order',
+    );
   }
 
-  async markPreparing(vendorUserId: string, orderId: string) {
-    const { data, error } = await this.supabase.admin.rpc(
+  markPreparing(vendorUserId: string, orderId: string) {
+    return this.call(
       'mark_order_preparing',
       { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+      'Could not update the order',
     );
-
-    if (error) {
-      if (error.code === 'P0001') {
-        throw new BadRequestException(error.message);
-      }
-      this.logger.error(`Preparing failed: ${error.code} ${error.message}`);
-      throw new InternalServerErrorException('Could not update the order');
-    }
-
-    return data;
   }
 
-  async markReady(vendorUserId: string, orderId: string) {
-    const { data, error } = await this.supabase.admin.rpc('mark_order_ready', {
-      p_order_id: orderId,
-      p_vendor_user_id: vendorUserId,
-    });
+  markReady(vendorUserId: string, orderId: string) {
+    return this.call(
+      'mark_order_ready',
+      { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+      'Could not update the order',
+    );
+  }
 
-    if (error) {
-      if (error.code === 'P0001') {
-        throw new BadRequestException(error.message);
-      }
-      this.logger.error(`Ready failed: ${error.code} ${error.message}`);
-      throw new InternalServerErrorException('Could not update the order');
-    }
+  claimOrder(riderId: string, orderId: string) {
+    return this.call(
+      'claim_order',
+      { p_order_id: orderId, p_rider_id: riderId },
+      'Could not claim the order',
+    );
+  }
 
-    return data;
+  pickupOrder(riderId: string, orderId: string, code: string) {
+    return this.call(
+      'pickup_order',
+      { p_order_id: orderId, p_rider_id: riderId, p_code: code },
+      'Could not pick up the order',
+    );
+  }
+
+  startDelivery(riderId: string, orderId: string) {
+    return this.call(
+      'start_delivery',
+      { p_order_id: orderId, p_rider_id: riderId },
+      'Could not update the order',
+    );
+  }
+
+  deliverOrder(riderId: string, orderId: string, code: string) {
+    return this.call(
+      'deliver_order',
+      { p_order_id: orderId, p_rider_id: riderId, p_code: code },
+      'Could not complete the delivery',
+    );
   }
 }

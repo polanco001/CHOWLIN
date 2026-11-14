@@ -11,6 +11,7 @@ import { AuthGuard } from '../auth/auth.guard';
 import type { AuthUser } from '../auth/auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CheckoutDto } from './checkout.dto';
+import { CodeDto } from './code.dto';
 import { OrdersService } from './orders.service';
 
 @Controller('orders')
@@ -62,5 +63,47 @@ export class OrdersController {
     @Param('orderId', new ParseUUIDPipe()) orderId: string,
   ) {
     return this.orders.markReady(req.user.id, orderId);
+  }
+
+  @Post(':orderId/claim')
+  @UseGuards(AuthGuard)
+  @Roles('rider')
+  claim(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.orders.claimOrder(req.user.id, orderId);
+  }
+
+  @Post(':orderId/pickup')
+  @UseGuards(AuthGuard)
+  @Roles('rider')
+  pickup(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Body() dto: CodeDto,
+  ) {
+    return this.orders.pickupOrder(req.user.id, orderId, dto.code);
+  }
+
+  @Post(':orderId/on-the-way')
+  @UseGuards(AuthGuard)
+  @Roles('rider')
+  onTheWay(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.orders.startDelivery(req.user.id, orderId);
+  }
+
+  @Post(':orderId/deliver')
+  @UseGuards(AuthGuard)
+  @Roles('rider')
+  deliver(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Body() dto: CodeDto,
+  ) {
+    return this.orders.deliverOrder(req.user.id, orderId, dto.code);
   }
 }
