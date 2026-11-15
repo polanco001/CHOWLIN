@@ -69,11 +69,31 @@ export class OrdersService {
     );
   }
 
+  cancelOrder(customerId: string, orderId: string) {
+    return this.call(
+      'cancel_order',
+      { p_order_id: orderId, p_customer_id: customerId },
+      'Could not cancel the order',
+    );
+  }
+
   acceptOrder(vendorUserId: string, orderId: string) {
     return this.call(
       'accept_order',
       { p_order_id: orderId, p_vendor_user_id: vendorUserId },
       'Could not accept the order',
+    );
+  }
+
+  rejectOrder(vendorUserId: string, orderId: string, reason: string) {
+    return this.call(
+      'reject_order',
+      {
+        p_order_id: orderId,
+        p_vendor_user_id: vendorUserId,
+        p_reason: reason,
+      },
+      'Could not reject the order',
     );
   }
 

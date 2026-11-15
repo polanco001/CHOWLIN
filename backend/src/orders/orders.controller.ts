@@ -12,6 +12,7 @@ import type { AuthUser } from '../auth/auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CheckoutDto } from './checkout.dto';
 import { CodeDto } from './code.dto';
+import { ReasonDto } from './reason.dto';
 import { OrdersService } from './orders.service';
 
 @Controller('orders')
@@ -35,6 +36,16 @@ export class OrdersController {
     return this.orders.payWithCredit(req.user.id, orderId);
   }
 
+  @Post(':orderId/cancel')
+  @UseGuards(AuthGuard)
+  @Roles('customer')
+  cancel(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.orders.cancelOrder(req.user.id, orderId);
+  }
+
   @Post(':orderId/accept')
   @UseGuards(AuthGuard)
   @Roles('vendor')
@@ -43,6 +54,17 @@ export class OrdersController {
     @Param('orderId', new ParseUUIDPipe()) orderId: string,
   ) {
     return this.orders.acceptOrder(req.user.id, orderId);
+  }
+
+  @Post(':orderId/reject')
+  @UseGuards(AuthGuard)
+  @Roles('vendor')
+  reject(
+    @Req() req: { user: AuthUser },
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Body() dto: ReasonDto,
+  ) {
+    return this.orders.rejectOrder(req.user.id, orderId, dto.reason);
   }
 
   @Post(':orderId/preparing')
