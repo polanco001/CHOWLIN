@@ -1,5 +1,21 @@
-﻿node_modules
-dist
-coverage
+﻿# Dependencies
+node_modules/
+
+# Production builds
+dist/
+build/
+
+# Environment variables (CRITICAL: NEVER PUSH THESE)
 .env
-.env.*
+.env.local
+.env.production
+.env.development
+
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# OS / IDE files
+.DS_Store
+.vscode/

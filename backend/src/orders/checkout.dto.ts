@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -14,8 +15,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+const NIGERIAN_PHONE = /^(\+?234|0)[789][01]\d{8}$/;
+
 export class CartItemDto {
-  @IsUUID()
+  @IsUUID('4')
   menuItemId!: string;
 
   @IsInt()
@@ -25,7 +28,7 @@ export class CartItemDto {
 }
 
 export class CheckoutDto {
-  @IsUUID()
+  @IsUUID('4')
   vendorId!: string;
 
   @IsArray()
@@ -35,10 +38,17 @@ export class CheckoutDto {
   @Type(() => CartItemDto)
   items!: CartItemDto[];
 
+  @IsUUID('4')
+  deliveryZoneId!: string;
+
   @IsString()
   @MinLength(5)
   @MaxLength(300)
   deliveryAddress!: string;
+
+  @IsString()
+  @Matches(NIGERIAN_PHONE, { message: 'Enter a valid Nigerian phone number' })
+  phone!: string;
 
   @IsOptional()
   @IsString()
