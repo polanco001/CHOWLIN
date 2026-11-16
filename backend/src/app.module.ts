@@ -41,6 +41,7 @@ import { PaymentsModule } from './payments/payments.module'; // <--- THIS LINE
     MenusModule,
     WalletModule,
     PaymentsModule, // <--- AND THIS LINE
+    MeModule,
   ],
   controllers: [AppController, HealthController, OrdersController],
   providers: [AppService, OrdersService, OrderExpiryService],
