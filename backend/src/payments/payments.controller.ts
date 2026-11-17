@@ -1,6 +1,8 @@
-import { Body, Controller, Post, Req, UseGuards, Headers } from '@nestjs/common';
+import { Body, Controller, Headers, Post, Req, UseGuards } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { AuthGuard } from '../auth/auth.guard';
 import type { AuthUser } from '../auth/auth.guard';
+import { Roles } from '../auth/roles.decorator';
 import { InitializePaymentDto } from './payments.dto';
 import { PaymentsService } from './payments.service';
 
@@ -10,11 +12,16 @@ export class PaymentsController {
 
   @Post('initialize')
   @UseGuards(AuthGuard)
-  initialize(@Req() req: { user: AuthUser }, @Body() dto: InitializePaymentDto) {
+  @Roles('customer')
+  initialize(
+    @Req() req: { user: AuthUser },
+    @Body() dto: InitializePaymentDto,
+  ) {
     return this.paymentsService.initializePayment(req.user.id, dto);
   }
 
   @Post('webhook/flutterwave')
+  @SkipThrottle()
   webhook(@Headers('verif-hash') hash: string, @Body() payload: any) {
     return this.paymentsService.handleFlutterwaveWebhook(hash, payload);
   }

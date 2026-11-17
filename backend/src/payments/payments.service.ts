@@ -1,13 +1,9 @@
-import {
-  Injectable,
-  Logger,
-  BadRequestException,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { FlutterwaveProvider } from './providers/flutterwave.provider';
 import { InitializePaymentDto } from './payments.dto';
 import { randomUUID } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 
 @Injectable()
 export class PaymentsService {
@@ -19,13 +15,9 @@ export class PaymentsService {
   ) {}
 
   async initializePayment(userId: string, dto: InitializePaymentDto) {
-    // 1. Get user email
-    const { data: user } = await this.supabase.admin.auth.admin.getUserById(
-      userId,
-    );
+    const { data: user } = await this.supabase.admin.auth.admin.getUserById(userId);
     if (!user?.user?.email) throw new BadRequestException('User email not found');
 
-    // 2. If orderId provided, verify the order belongs to the user and calculate amount
     let amountKobo = dto.amountKobo;
     if (dto.orderId) {
       const { data: order } = await this.supabase.admin
@@ -34,18 +26,13 @@ export class PaymentsService {
         .eq('id', dto.orderId)
         .single();
 
-      if (!order || order.customer_id !== userId)
-        throw new NotFoundException('Order not found');
-      if (order.status !== 'pending_payment')
-        throw new BadRequestException('Order is not awaiting payment');
-
-      amountKobo = order.total_kobo; // Backend overrides the amount to prevent tampering
+      if (!order || order.customer_id !== userId) throw new BadRequestException('Order not found');
+      if (order.status !== 'pending_payment') throw new BadRequestException('Order is not awaiting payment');
+      amountKobo = order.total_kobo;
     }
 
-    // 3. Create a unique reference
     const reference = `CHW-${randomUUID()}`;
 
-    // 4. Create the payment attempt in the DB
     const { data: attempt, error } = await this.supabase.admin
       .from('payment_attempts')
       .insert({
@@ -61,7 +48,6 @@ export class PaymentsService {
 
     if (error) throw new BadRequestException('Could not create payment attempt');
 
-    // 5. Call the provider (Only Flutterwave for now)
     const session = await this.flutterwave.createPayment({
       reference,
       amountKobo,
@@ -69,7 +55,6 @@ export class PaymentsService {
       redirectUrl: `chowlin://payment-callback`,
     });
 
-    // 6. Save the checkout URL
     await this.supabase.admin
       .from('payment_attempts')
       .update({ checkout_url: session.checkoutUrl, status: 'pending' })
@@ -79,44 +64,50 @@ export class PaymentsService {
   }
 
   async handleFlutterwaveWebhook(signature: string, payload: any) {
-    // 1. Verify signature
-    if (!this.flutterwave.verifyWebhookSignature(payload, signature)) {
+    // 1. Timing-safe signature verification (Audit #6)
+    const expectedHash = process.env.FLW_WEBHOOK_HASH || '';
+    const receivedHash = signature || '';
+    
+    if (expectedHash.length !== receivedHash.length || !timingSafeEqual(Buffer.from(expectedHash), Buffer.from(receivedHash))) {
       this.logger.warn('Invalid Flutterwave webhook signature');
       return { status: 'ignored' };
     }
 
-    // 2. Check for duplicate events (Idempotency)
     const eventId = payload.data?.id?.toString() || payload.txRef;
     if (!eventId) return { status: 'ignored' };
 
-    const { data: existingEvent } = await this.supabase.admin
-      .from('payment_webhook_events')
-      .select('id')
-      .eq('event_id', eventId)
-      .single();
+    // 2. Idempotency check (Audit #3) - Insert first, let DB constraint handle duplicates
+    try {
+      await this.supabase.admin.from('payment_webhook_events').insert({
+        provider: 'flutterwave',
+        event_id: eventId,
+        payload,
+        processed: false,
+      });
+    } catch (err: any) {
+      if (err.code === '23505') {
+        this.logger.log(`Webhook event ${eventId} already processed.`);
+        return { status: 'already_processed' };
+      }
+      this.logger.error('Failed to save webhook event:', err);
+      return { status: 'error' };
+    }
 
-    if (existingEvent) return { status: 'already_processed' };
-
-    // 3. Save the event
-    await this.supabase.admin.from('payment_webhook_events').insert({
-      provider: 'flutterwave',
-      event_id: eventId,
-      payload,
-      processed: false,
-    });
-
-    // 4. If successful, verify the payment independently
+    // 3. Process if successful
     if (payload.data?.status === 'successful') {
-      const verification = await this.flutterwave.verifyPayment(
-        payload.data.id.toString(),
-      );
+      // Verify currency (Audit #6)
+      if (payload.data?.currency !== 'NGN') {
+         this.logger.error(`Invalid currency: ${payload.data?.currency}`);
+         return { status: 'failed_currency' };
+      }
+
+      const verification = await this.flutterwave.verifyPayment(payload.data.id.toString());
 
       if (!verification.isSuccessful) {
         this.logger.error('Webhook said success, but verification failed!');
         return { status: 'failed_verification' };
       }
 
-      // 5. Find the payment attempt
       const { data: attempt } = await this.supabase.admin
         .from('payment_attempts')
         .select('*')
@@ -124,73 +115,21 @@ export class PaymentsService {
         .single();
 
       if (!attempt) return { status: 'attempt_not_found' };
-      if (attempt.status === 'succeeded') return { status: 'already_credited' };
 
-      // 6. Verify amount matches exactly (in Kobo)
       if (verification.amountKobo !== attempt.amount_kobo) {
-        this.logger.error(
-          `Amount mismatch! Expected ${attempt.amount_kobo}, got ${verification.amountKobo}`,
-        );
+        this.logger.error(`Amount mismatch! Expected ${attempt.amount_kobo}, got ${verification.amountKobo}`);
         return { status: 'amount_mismatch' };
       }
 
-      // 7. SUCCESS! Mark attempt as succeeded
-      await this.supabase.admin
-        .from('payment_attempts')
-        .update({ status: 'succeeded' })
-        .eq('id', attempt.id);
+      // 4. ATOMIC TRANSACTION (Audit #1 and #2)
+      const { error: rpcError } = await this.supabase.admin.rpc('confirm_payment', {
+        p_attempt_id: attempt.id,
+        p_provider_reference: verification.providerReference,
+      });
 
-      // 8. Process the Money (Order vs Top-up)
-      if (attempt.order_id) {
-        // IT'S AN ORDER PAYMENT
-        const v_deadline = new Date(Date.now() + 5 * 60000).toISOString();
-
-        // Update Order Status
-        await this.supabase.admin
-          .from('orders')
-          .update({
-            status: 'awaiting_vendor',
-            paid_at: new Date().toISOString(),
-            vendor_deadline_at: v_deadline,
-          })
-          .eq('id', attempt.order_id);
-
-        // Generate Delivery Code
-        const v_delivery_code =
-          'CHW-' +
-          Math.random().toString(36).substring(2, 6).toUpperCase() +
-          '-' +
-          String.fromCharCode(65 + Math.floor(Math.random() * 26)) +
-          String.fromCharCode(65 + Math.floor(Math.random() * 26));
-
-        await this.supabase.admin.from('order_delivery_codes').insert({
-          order_id: attempt.order_id,
-          code: v_delivery_code,
-        });
-
-        // Record in Payments Ledger
-        await this.supabase.admin.from('payments').insert({
-          user_id: attempt.user_id,
-          order_id: attempt.order_id,
-          purpose: 'order',
-          provider: 'flutterwave',
-          method: 'card',
-          amount_kobo: attempt.amount_kobo,
-          status: 'succeeded',
-          confirmed_at: new Date().toISOString(),
-          provider_reference: verification.providerReference,
-        });
-      } else {
-        // IT'S A WALLET TOP-UP
-        await this.supabase.admin.rpc('wallet_apply', {
-          p_user_id: attempt.user_id,
-          p_amount_kobo: attempt.amount_kobo,
-          p_type: 'topup',
-          p_reference: attempt.reference,
-          p_order_id: null,
-          p_counterparty_id: null,
-          p_note: 'Wallet Top-up (Flutterwave)',
-        });
+      if (rpcError) {
+        this.logger.error(`confirm_payment failed: ${rpcError.message}`);
+        return { status: 'transaction_failed' };
       }
     }
 
@@ -198,6 +137,7 @@ export class PaymentsService {
       .from('payment_webhook_events')
       .update({ processed: true })
       .eq('event_id', eventId);
+      
     return { status: 'success' };
   }
 }

@@ -52,7 +52,7 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid or expired token');
     }
 
-    // 2. Email verification (spec 3.3). Google users are pre-verified.
+    // 2. Email verification. Google users are pre-verified.
     const provider = data.user.app_metadata?.provider;
     const emailVerified =
       provider === 'google' || Boolean(data.user.email_confirmed_at);
@@ -60,7 +60,7 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('Email not verified');
     }
 
-    // 3. Role and status ALWAYS from DB — never from client.
+    // 3. Role and status ALWAYS from the database, never from the client.
     const { data: profile, error: profileError } = await this.supabase.admin
       .from('profiles')
       .select(
@@ -70,7 +70,6 @@ export class AuthGuard implements CanActivate {
       .single();
 
     if (profileError || !profile) {
-      // Log real cause for ops, but never leak it to the client.
       this.logger.error(
         `Profile lookup failed for ${data.user.id}: ${profileError?.code ?? 'no-row'}`,
       );

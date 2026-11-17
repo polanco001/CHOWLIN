@@ -13,8 +13,6 @@ const ORDER_LIST_FIELDS = [
   'id',
   'status',
   'total_kobo',
-  'payment_method',
-  'payment_status',
   'created_at',
   'delivered_at',
   'cancelled_at',
@@ -30,20 +28,19 @@ const ORDER_DETAIL_FIELDS = [
   'delivery_fee_kobo',
   'service_fee_kobo',
   'total_kobo',
-  'payment_method',
-  'payment_status',
   'delivery_address',
   'delivery_note',
   'customer_phone',
-  'delivery_code',
+  'drop_off_name',
   'delivery_zone_id',
+  'vendor_deadline_at',
+  'paid_at',
   'created_at',
   'accepted_at',
   'ready_at',
   'picked_up_at',
   'delivered_at',
   'cancelled_at',
-  'cancellation_reason',
 ].join(', ');
 
 const ORDER_ITEM_FIELDS = [
@@ -53,7 +50,7 @@ const ORDER_ITEM_FIELDS = [
   'name',
   'unit_price_kobo',
   'quantity',
-  'subtotal_kobo',
+  'line_total_kobo',
 ].join(', ');
 
 @Injectable()
@@ -132,29 +129,28 @@ export class OrdersService {
       throw new InternalServerErrorException('Could not load order items');
     }
 
-    // Supabase's template-literal select parser can't resolve dynamic strings
-    // and returns a ParserError<...> type. Cast through `unknown` first — that's
-    // the compiler-recommended escape hatch for structurally unrelated types.
     const order = orderRow as unknown as Record<string, unknown>;
 
-    return Object.assign({}, order, { order_items: items ?? [] });
+    // The delivery code is only shown to the customer who owns the order,
+    // and only while the order is still active.
+    let deliveryCode: string | null = null;
+    if (!order.delivered_at && !order.cancelled_at) {
+      const { data: codeRow } = await this.supabase.admin
+        .from('order_delivery_codes')
+        .select('code')
+        .eq('order_id', orderId)
+        .maybeSingle();
+      deliveryCode = (codeRow as { code?: string } | null)?.code ?? null;
+    }
+
+    return Object.assign({}, order, {
+      order_items: items ?? [],
+      delivery_code: deliveryCode,
+    });
   }
 
-  async checkout(customerId: string, dto: CheckoutDto) {
-    // Server-side zone → fee lookup. Client NEVER supplies the amount.
-    const { data: zone, error: zoneError } = await this.supabase.admin
-      .from('delivery_zones')
-      .select('id, fee_kobo, is_active')
-      .eq('id', dto.deliveryZoneId)
-      .single();
-
-    if (zoneError || !zone) {
-      throw new BadRequestException('Invalid delivery zone');
-    }
-    if (!zone.is_active) {
-      throw new BadRequestException('Delivery zone is not currently available');
-    }
-
+  // The database looks up the delivery fee itself. The app never sends one.
+  checkout(customerId: string, dto: CheckoutDto) {
     return this.call(
       'create_order',
       {
@@ -164,10 +160,9 @@ export class OrdersService {
           menu_item_id: i.menuItemId,
           quantity: i.quantity,
         })),
-        p_delivery_zone_id: dto.deliveryZoneId,
+        p_drop_off_point_id: dto.dropOffPointId,
         p_delivery_address: dto.deliveryAddress,
         p_delivery_note: dto.deliveryNote ?? null,
-        p_delivery_fee_kobo: zone.fee_kobo,
         p_customer_phone: dto.phone,
       },
       'Could not create your order',
@@ -186,14 +181,11 @@ export class OrdersService {
     );
   }
 
-  cancelOrder(customerId: string, orderId: string, reason: string) {
+  // The database function takes no reason, so the controller's reason is ignored.
+  cancelOrder(customerId: string, orderId: string, _reason?: string) {
     return this.call(
       'cancel_order',
-      {
-        p_order_id: orderId,
-        p_customer_id: customerId,
-        p_reason: reason,
-      },
+      { p_order_id: orderId, p_customer_id: customerId },
       'Could not cancel the order',
     );
   }

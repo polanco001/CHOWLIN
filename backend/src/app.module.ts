@@ -1,6 +1,8 @@
-import { Module } from '@nestjs/common';
+﻿import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -14,7 +16,7 @@ import { AdsModule } from './ads/ads.module';
 import { VendorsModule } from './vendors/vendors.module';
 import { MenusModule } from './menus/menus.module';
 import { WalletModule } from './wallet/wallet.module';
-import { PaymentsModule } from './payments/payments.module'; // <--- THIS LINE
+import { PaymentsModule } from './payments/payments.module';
 
 @Module({
   imports: [
@@ -34,16 +36,23 @@ import { PaymentsModule } from './payments/payments.module'; // <--- THIS LINE
         return config;
       },
     }),
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     ScheduleModule.forRoot(),
     SupabaseModule,
     AdsModule,
     VendorsModule,
     MenusModule,
     WalletModule,
-    PaymentsModule, // <--- AND THIS LINE
+    PaymentsModule,
+    AuthModule,
     MeModule,
   ],
   controllers: [AppController, HealthController, OrdersController],
-  providers: [AppService, OrdersService, OrderExpiryService],
+  providers: [
+    AppService,
+    OrdersService,
+    OrderExpiryService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+  ],
 })
 export class AppModule {}

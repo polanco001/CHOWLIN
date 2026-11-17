@@ -6,7 +6,6 @@ import { AuthService } from './auth.service';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  // Rate-limited hard: this endpoint must not become a username scraper.
   @Get('username-available')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   checkUsername(@Query('username') username: string) {
@@ -16,5 +15,10 @@ export class AuthController {
   @Get('delivery-zones')
   getDeliveryZones() {
     return this.authService.getDeliveryZones();
+  }
+
+  @Get('drop-off-points')
+  getDropOffPoints() {
+    return this.authService.getDropOffPoints();
   }
 }

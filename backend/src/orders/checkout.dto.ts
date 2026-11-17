@@ -39,7 +39,7 @@ export class CheckoutDto {
   items!: CartItemDto[];
 
   @IsUUID('4')
-  deliveryZoneId!: string;
+  dropOffPointId!: string;
 
   @IsString()
   @MinLength(5)
