@@ -1,11 +1,9 @@
-import { Body, Controller, Get, Patch, Req, UseGuards } from '@nestjs/common';
-import { AuthGuard } from './auth.guard';
+import { Body, Controller, Get, Patch, Req } from '@nestjs/common';
 import type { AuthUser } from './auth.guard';
 import { MeService } from './me.service';
 import { UpdateMeDto } from './me.dto';
 
 @Controller('me')
-@UseGuards(AuthGuard)
 export class MeController {
   constructor(private readonly me: MeService) {}
 

@@ -1,3 +1,4 @@
+import { Public } from '../auth/public.decorator';
 import {
   Controller,
   Get,
@@ -6,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 
+@Public()
 @Controller('health')
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);

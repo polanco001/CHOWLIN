@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { SupabaseService } from '../supabase/supabase.service';
+import { IS_PUBLIC_KEY } from './public.decorator';
 import { ROLES_KEY, UserRole } from './roles.decorator';
 
 export interface AuthUser {
@@ -36,6 +37,12 @@ export class AuthGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean | undefined>(
+      IS_PUBLIC_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (isPublic) return true;
+
     const request = context.switchToHttp().getRequest();
     const header: string | undefined = request.headers['authorization'];
 

@@ -1,12 +1,10 @@
-import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
-import { AuthGuard } from '../auth/auth.guard';
+import { Body, Controller, Get, Post, Req } from '@nestjs/common';
 import type { AuthUser } from '../auth/auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { TransferDto } from './wallet.dto';
 import { WalletService } from './wallet.service';
 
 @Controller('wallet')
-@UseGuards(AuthGuard)
 export class WalletController {
   constructor(private readonly walletService: WalletService) {}
 

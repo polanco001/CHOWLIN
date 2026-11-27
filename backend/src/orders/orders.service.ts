@@ -1,12 +1,16 @@
+
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+
 import { SupabaseService } from '../supabase/supabase.service';
 import { CheckoutDto } from './checkout.dto';
+import { QuoteQueryDto } from './quote.dto';
 
 // Customer-facing column allow-lists. NEVER select('*') on orders.
 const ORDER_LIST_FIELDS = [
@@ -22,7 +26,6 @@ const ORDER_DETAIL_FIELDS = [
   'id',
   'customer_id',
   'vendor_id',
-  'rider_id',
   'status',
   'subtotal_kobo',
   'delivery_fee_kobo',
@@ -53,9 +56,22 @@ const ORDER_ITEM_FIELDS = [
   'line_total_kobo',
 ].join(', ');
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// 0xxxxxxxxxx, the same format PATCH /me stores.
+function normalisePhone(phone: string): string {
+  if (phone.startsWith('+234')) return '0' + phone.slice(4);
+  if (phone.startsWith('234')) return '0' + phone.slice(3);
+  return phone;
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
+
+  // Stops two simultaneous taps with the same key on this server instance.
+  private readonly inflight = new Set<string>();
 
   constructor(private readonly supabase: SupabaseService) {}
 
@@ -70,6 +86,7 @@ export class OrdersService {
       if (error.code === 'P0001') {
         throw new BadRequestException(error.message);
       }
+
       this.logger.error(`${fn} failed: ${error.code} ${error.message}`);
       throw new InternalServerErrorException(failMessage);
     }
@@ -80,7 +97,11 @@ export class OrdersService {
       'ok' in (data as Record<string, unknown>) &&
       (data as { ok?: boolean }).ok === false
     ) {
-      const d = data as { error?: string; attempts_left?: number };
+      const d = data as {
+        error?: string;
+        attempts_left?: number;
+      };
+
       throw new BadRequestException(
         d.attempts_left !== undefined
           ? `${d.error ?? 'Operation failed'}. Attempts left: ${d.attempts_left}`
@@ -108,6 +129,7 @@ export class OrdersService {
   }
 
   async getOrderDetails(customerId: string, orderId: string) {
+    // Verify ownership before retrieving any order information or delivery code.
     const { data: orderRow, error: orderError } = await this.supabase.admin
       .from('orders')
       .select(`${ORDER_DETAIL_FIELDS}, vendors ( name, image )`)
@@ -131,17 +153,23 @@ export class OrdersService {
 
     const order = orderRow as unknown as Record<string, unknown>;
 
-    // The delivery code is only shown to the customer who owns the order,
-    // and only while the order is still active.
-    let deliveryCode: string | null = null;
-    if (!order.delivered_at && !order.cancelled_at) {
-      const { data: codeRow } = await this.supabase.admin
-        .from('order_delivery_codes')
-        .select('code')
-        .eq('order_id', orderId)
-        .maybeSingle();
-      deliveryCode = (codeRow as { code?: string } | null)?.code ?? null;
+    // Always retrieve the same delivery code for the customer who owns this order.
+    // The code remains visible after delivery or cancellation.
+    const { data: codeRow, error: codeError } = await this.supabase.admin
+      .from('order_delivery_codes')
+      .select('code')
+      .eq('order_id', orderId)
+      .maybeSingle();
+
+    if (codeError) {
+      this.logger.error(
+        `getOrderDetails delivery code failed: ${codeError.message}`,
+      );
+      throw new InternalServerErrorException('Could not load delivery code');
     }
+
+    const deliveryCode =
+      (codeRow as { code?: string } | null)?.code ?? null;
 
     return Object.assign({}, order, {
       order_items: items ?? [],
@@ -149,56 +177,168 @@ export class OrdersService {
     });
   }
 
-  // The database looks up the delivery fee itself. The app never sends one.
-  checkout(customerId: string, dto: CheckoutDto) {
+  // The delivery fee for a vendor and drop-off point, calculated by the database.
+  quote(dto: QuoteQueryDto) {
     return this.call(
-      'create_order',
+      'quote_delivery',
       {
-        p_customer_id: customerId,
         p_vendor_id: dto.vendorId,
-        p_items: dto.items.map((i) => ({
-          menu_item_id: i.menuItemId,
-          quantity: i.quantity,
-        })),
         p_drop_off_point_id: dto.dropOffPointId,
-        p_delivery_address: dto.deliveryAddress,
-        p_delivery_note: dto.deliveryNote ?? null,
-        p_customer_phone: dto.phone,
       },
-      'Could not create your order',
+      'Could not get a delivery quote',
     );
   }
 
+  // The database handles idempotency and order creation in one transaction.
+  async checkout(
+    customerId: string,
+    dto: CheckoutDto,
+    idempotencyKey?: string,
+  ) {
+    if (
+      idempotencyKey !== undefined &&
+      !UUID_RE.test(idempotencyKey)
+    ) {
+      throw new BadRequestException('Idempotency-Key must be a UUID');
+    }
+
+    const lockKey = idempotencyKey
+      ? `${customerId}:${idempotencyKey}`
+      : null;
+
+    if (lockKey) {
+      if (this.inflight.has(lockKey)) {
+        throw new ConflictException('This order is already being created');
+      }
+
+      this.inflight.add(lockKey);
+    }
+
+    try {
+      if (idempotencyKey) {
+        const { data: existing, error: lookupError } =
+          await this.supabase.admin
+            .from('orders')
+            .select(
+              'id, status, subtotal_kobo, delivery_fee_kobo, service_fee_kobo, total_kobo',
+            )
+            .eq('customer_id', customerId)
+            .eq('idempotency_key', idempotencyKey)
+            .maybeSingle();
+
+        if (lookupError) {
+          this.logger.error(
+            `Checkout idempotency lookup failed: ${lookupError.message}`,
+          );
+
+          throw new InternalServerErrorException(
+            'Could not verify an existing order',
+          );
+        }
+
+        if (existing) {
+          return {
+            order_id: existing.id,
+            status: existing.status,
+            subtotal_kobo: existing.subtotal_kobo,
+            delivery_fee_kobo: existing.delivery_fee_kobo,
+            service_fee_kobo: existing.service_fee_kobo,
+            total_kobo: existing.total_kobo,
+          };
+        }
+      }
+
+      return await this.call(
+        'create_order',
+        {
+          p_customer_id: customerId,
+          p_vendor_id: dto.vendorId,
+          p_items: dto.items.map((item) => ({
+            menu_item_id: item.menuItemId,
+            quantity: item.quantity,
+          })),
+          p_drop_off_point_id: dto.dropOffPointId,
+          p_delivery_address: dto.deliveryAddress,
+          p_delivery_note: dto.deliveryNote ?? null,
+          p_customer_phone: normalisePhone(dto.phone),
+          p_idempotency_key: idempotencyKey ?? null,
+        },
+        'Could not create your order',
+      );
+    } finally {
+      if (lockKey) {
+        this.inflight.delete(lockKey);
+      }
+    }
+  }
+
   openOrders() {
-    return this.call('list_open_orders', {}, 'Could not load open orders');
+    return this.call(
+      'list_open_orders',
+      {},
+      'Could not load open orders',
+    );
   }
 
   payWithCredit(customerId: string, orderId: string) {
     return this.call(
       'pay_order_with_wallet',
-      { p_order_id: orderId, p_customer_id: customerId },
+      {
+        p_order_id: orderId,
+        p_customer_id: customerId,
+      },
       'Could not complete payment',
     );
   }
 
-  // The database function takes no reason, so the controller's reason is ignored.
-  cancelOrder(customerId: string, orderId: string, _reason?: string) {
-    return this.call(
+  async cancelOrder(
+    customerId: string,
+    orderId: string,
+    reason?: string,
+  ) {
+    const result = await this.call(
       'cancel_order',
-      { p_order_id: orderId, p_customer_id: customerId },
+      {
+        p_order_id: orderId,
+        p_customer_id: customerId,
+      },
       'Could not cancel the order',
     );
+
+    // Needs the cancellation_reason column from the migration file.
+    if (reason) {
+      const { error } = await this.supabase.admin
+        .from('orders')
+        .update({ cancellation_reason: reason })
+        .eq('id', orderId)
+        .eq('customer_id', customerId);
+
+      if (error) {
+        this.logger.warn(
+          `Could not save cancellation reason: ${error.message}`,
+        );
+      }
+    }
+
+    return result;
   }
 
   acceptOrder(vendorUserId: string, orderId: string) {
     return this.call(
       'accept_order',
-      { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+      {
+        p_order_id: orderId,
+        p_vendor_user_id: vendorUserId,
+      },
       'Could not accept the order',
     );
   }
 
-  rejectOrder(vendorUserId: string, orderId: string, reason: string) {
+  rejectOrder(
+    vendorUserId: string,
+    orderId: string,
+    reason: string,
+  ) {
     return this.call(
       'reject_order',
       {
@@ -213,7 +353,10 @@ export class OrdersService {
   markPreparing(vendorUserId: string, orderId: string) {
     return this.call(
       'mark_order_preparing',
-      { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+      {
+        p_order_id: orderId,
+        p_vendor_user_id: vendorUserId,
+      },
       'Could not update the order',
     );
   }
@@ -221,7 +364,10 @@ export class OrdersService {
   markReady(vendorUserId: string, orderId: string) {
     return this.call(
       'mark_order_ready',
-      { p_order_id: orderId, p_vendor_user_id: vendorUserId },
+      {
+        p_order_id: orderId,
+        p_vendor_user_id: vendorUserId,
+      },
       'Could not update the order',
     );
   }
@@ -229,7 +375,10 @@ export class OrdersService {
   claimOrder(riderId: string, orderId: string) {
     return this.call(
       'claim_order',
-      { p_order_id: orderId, p_rider_id: riderId },
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+      },
       'Could not claim the order',
     );
   }
@@ -237,7 +386,11 @@ export class OrdersService {
   pickupOrder(riderId: string, orderId: string, code: string) {
     return this.call(
       'pickup_order',
-      { p_order_id: orderId, p_rider_id: riderId, p_code: code },
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+        p_code: code,
+      },
       'Could not pick up the order',
     );
   }
@@ -245,7 +398,10 @@ export class OrdersService {
   startDelivery(riderId: string, orderId: string) {
     return this.call(
       'start_delivery',
-      { p_order_id: orderId, p_rider_id: riderId },
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+      },
       'Could not update the order',
     );
   }
@@ -253,7 +409,11 @@ export class OrdersService {
   deliverOrder(riderId: string, orderId: string, code: string) {
     return this.call(
       'deliver_order',
-      { p_order_id: orderId, p_rider_id: riderId, p_code: code },
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+        p_code: code,
+      },
       'Could not complete the delivery',
     );
   }

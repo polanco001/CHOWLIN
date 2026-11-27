@@ -1,0 +1,50 @@
+import React from "react";
+import { Modal, SafeAreaView, StyleSheet, View, ActivityIndicator } from "react-native";
+import { WebView } from "react-native-webview";
+import { Ionicons } from "@expo/vector-icons";
+import { Pressable } from "react-native";
+
+interface Props {
+  visible: boolean;
+  checkoutUrl: string;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+export default function FlutterwaveWebView({ visible, checkoutUrl, onClose, onSuccess }: Props) {
+  const handleUrlChange = (url: string) => {
+    // Flutterwave redirects to the redirect_url we set in the backend.
+    // It will look something like: chowlin://payment-callback?status=successful
+    if (url.includes("payment-callback")) {
+      onSuccess();
+    }
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: "#FFF" }}>
+        <View style={styles.header}>
+          <Pressable onPress={onClose} style={styles.headerBtn}>
+            <Ionicons name="close" size={24} color="#000" />
+          </Pressable>
+        </View>
+        <WebView
+          source={{ uri: checkoutUrl }}
+          onNavigationStateChange={(navState) => handleUrlChange(navState.url)}
+          startInLoadingState={true}
+          renderLoading={() => (
+            <View style={styles.loading}>
+              <ActivityIndicator size="large" color="#0C513F" />
+            </View>
+          )}
+        />
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { padding: 16, alignItems: "flex-end", borderBottomWidth: 1, borderBottomColor: "#EEE" },
+  headerBtn: { padding: 8 },
+  loading: { ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center", backgroundColor: "#FFF" },
+});

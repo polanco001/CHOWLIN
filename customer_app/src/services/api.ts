@@ -1,6 +1,6 @@
 export const API_BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
 
-// Generates a UUID for transfer idempotency
+// Generates a UUID for idempotency
 const generateUUID = () => {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
     const r = (Math.random() * 16) | 0,
@@ -44,7 +44,13 @@ export type MenuItem = {
   isPopular?: boolean;
 };
 
-export type Zone = { id: string; name: string; fee_kobo: number };
+export type DropoffPoint = {
+  id: string;
+  name: string;
+  zone_id: string;
+  zone_name: string;
+  directions: string | null;
+};
 
 export type Order = {
   id: string;
@@ -58,6 +64,7 @@ export type Order = {
 export type OrderDetail = Order & {
   delivery_address: string;
   delivery_note: string | null;
+  drop_off_name: string;
   subtotal_kobo: number;
   delivery_fee_kobo: number;
   service_fee_kobo: number;
@@ -172,28 +179,55 @@ export const api = {
     }
   },
 
-  getZones: async () => {
+  getDropoffPoints: async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/delivery-zones`);
+      const response = await fetch(`${API_BASE_URL}/auth/drop-off-points`);
       if (!response.ok) throw new Error("Failed");
       const data = await response.json();
-      return { success: true, data: { zones: data.data.zones as Zone[] } };
+      return {
+        success: true,
+        data: { dropoffPoints: data.data.dropOffPoints as DropoffPoint[] },
+      };
     } catch (error) {
-      return { success: false, data: { zones: [] } };
+      return { success: false, data: { dropoffPoints: [] } };
     }
   },
 
   // ─── CHECKOUT & ORDERS ──────────────────────────────────────────
+  // Asks the backend for the delivery fee. The fee is calculated by the database.
+  getQuote: async (token: string, vendorId: string, dropOffPointId: string) => {
+    try {
+      const params = new URLSearchParams({ vendorId, dropOffPointId });
+      const response = await fetch(`${API_BASE_URL}/orders/quote?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        return {
+          success: false,
+          message: data.message || "Delivery not available",
+        };
+      }
+      return {
+        success: true,
+        data: data as { fee_kobo: number; service_fee_kobo: number },
+      };
+    } catch (error) {
+      return { success: false, message: "Network error." };
+    }
+  },
+
   checkout: async (
     token: string,
     payload: {
       vendorId: string;
       items: { menuItemId: string; quantity: number }[];
-      deliveryZoneId: string;
+      dropOffPointId: string;
       deliveryAddress: string;
       phone: string;
       deliveryNote?: string;
     },
+    idempotencyKey: string,
   ) => {
     try {
       const response = await fetch(`${API_BASE_URL}/orders/checkout`, {
@@ -201,6 +235,7 @@ export const api = {
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
         },
         body: JSON.stringify(payload),
       });
@@ -275,7 +310,7 @@ export const api = {
       const data = await response.json();
       if (!response.ok)
         return { success: false, message: data.message || "Init failed" };
-      return { success: true, data }; // { checkoutUrl, reference }
+      return { success: true, data };
     } catch (error) {
       return { success: false, message: "Network error." };
     }

@@ -1,9 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
+import * as Crypto from "expo-crypto";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
+  FlatList,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,7 +17,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
-import { api, Zone } from "@/services/api";
+import { api, DropoffPoint } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 
 export default function CartScreen() {
@@ -31,264 +33,301 @@ export default function CartScreen() {
   const [note, setNote] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // NEW: State for delivery zones
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [dropoffPoints, setDropoffPoints] = useState<DropoffPoint[]>([]);
+  const [selectedPoint, setSelectedPoint] = useState<DropoffPoint | null>(null);
+  const [showDropdown, setShowDropdown] = useState(false);
+  const [zonesLoading, setZonesLoading] = useState(true);
 
-  // NEW: Fetch the real zones from the backend on mount
+  const [deliveryFeeKobo, setDeliveryFeeKobo] = useState<number | null>(null);
+  const [serviceFeeKobo, setServiceFeeKobo] = useState(0);
+  const [quoting, setQuoting] = useState(false);
+  const [quoteError, setQuoteError] = useState("");
+
+  // One key per cart screen. A double tap returns the same order.
+  const [idempotencyKey] = useState(() => Crypto.randomUUID());
+
   useEffect(() => {
-    api.getZones().then((res) => {
-      if (res.success && res.data.zones.length > 0) {
-        setZones(res.data.zones);
-        setSelectedZoneId(res.data.zones[0].id); // Default to first zone
-      }
+    api.getDropoffPoints().then((res) => {
+      if (res.success) setDropoffPoints(res.data.dropoffPoints);
+      setZonesLoading(false);
     });
   }, []);
 
-  const selectedZone = zones.find((z) => z.id === selectedZoneId);
-  const deliveryFeeNaira = selectedZone ? selectedZone.fee_kobo / 100 : 0;
+  // Ask the backend for the fee when the drop-off point or cart changes.
+  useEffect(() => {
+    if (!selectedPoint || cart.length === 0 || !token) {
+      setDeliveryFeeKobo(null);
+      setServiceFeeKobo(0);
+      return;
+    }
 
-  // Calculate total dynamically based on selected zone
-  const finalTotal = cartTotal + (cart.length > 0 ? deliveryFeeNaira : 0);
+    let cancelled = false;
+    setQuoting(true);
+    setQuoteError("");
 
-  const handleClearCart = () => {
-    Alert.alert(
-      "Clear Cart",
-      "Are you sure you want to remove all items from your cart?",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Clear", style: "destructive", onPress: () => clearCart() },
-      ],
-    );
-  };
+    api.getQuote(token, cart[0].vendorId, selectedPoint.id).then((res) => {
+      if (cancelled) return;
+      if (res.success && res.data) {
+        setDeliveryFeeKobo(res.data.fee_kobo);
+        setServiceFeeKobo(res.data.service_fee_kobo ?? 0);
+      } else {
+        setQuoteError(res.message || "Delivery not available");
+        setDeliveryFeeKobo(null);
+        setServiceFeeKobo(0);
+      }
+      setQuoting(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPoint, cart, token]);
 
   const handleCheckout = async () => {
-    if (!address.trim()) {
-      alert("Please enter your delivery address.");
-      return;
-    }
-    if (phone.replace(/\D/g, "").length < 10) {
-      alert("Please enter a valid phone number (at least 10 digits).");
-      return;
-    }
-    if (!token) {
-      alert("You must be logged in to checkout.");
-      return;
-    }
-    if (!selectedZoneId) {
-      alert("Please select a delivery zone.");
-      return;
-    }
+    if (!address.trim()) return alert("Please enter your address details.");
+    if (phone.replace(/\D/g, "").length < 10)
+      return alert("Please enter a valid phone number.");
+    if (!token) return alert("You must be logged in to checkout.");
+    if (!selectedPoint) return alert("Please select a drop-off point.");
+    if (deliveryFeeKobo === null)
+      return alert("Delivery is not available for this route.");
 
     setLoading(true);
 
-    // Send the deliveryZoneId to the backend. NO delivery fee is sent.
     const payload = {
       vendorId: cart[0].vendorId,
       items: cart.map((item) => ({
         menuItemId: item.id,
         quantity: item.quantity,
       })),
-      deliveryZoneId: selectedZoneId, // NEW
+      dropOffPointId: selectedPoint.id,
       deliveryAddress: address.trim(),
       phone: phone.trim(),
       deliveryNote: note.trim() || undefined,
     };
 
-    const result = await api.checkout(token, payload);
-
+    const result = await api.checkout(token, payload, idempotencyKey);
     setLoading(false);
 
     if (result.success) {
       clearCart();
-      const newOrderId = result.data?.order_id || result.data?.data?.order_id;
-
-      if (newOrderId) {
-        router.replace(`/order/${newOrderId}`);
-      } else {
-        router.replace("/(tabs)/orders");
-      }
+      router.replace(
+        `/order/${result.data.order_id || result.data.data.order_id}`,
+      );
     } else {
       alert(result.message || "Failed to place order.");
     }
   };
 
+  // For display only. The database works out the real total when the order is created.
+  const totalNaira =
+    cartTotal + ((deliveryFeeKobo ?? 0) + serviceFeeKobo) / 100;
+
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
       <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
-          style={styles.headerBtn}
-          hitSlop={8}
-        >
+        <Pressable onPress={() => router.back()} style={styles.headerBtn}>
           <Ionicons name="arrow-back" size={24} color={theme.textDark} />
         </Pressable>
         <Text style={styles.headerTitle}>Your Cart</Text>
-
-        {cart.length > 0 ? (
-          <Pressable
-            onPress={handleClearCart}
-            style={styles.headerBtn}
-            hitSlop={8}
-          >
-            <Ionicons name="trash-outline" size={22} color="#DC2626" />
-          </Pressable>
-        ) : (
-          <View style={{ width: 40 }} />
-        )}
+        <View style={{ width: 40 }} />
       </View>
 
       <ScrollView
         contentContainerStyle={styles.scrollBody}
         showsVerticalScrollIndicator={false}
       >
-        {cart.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Ionicons name="cart-outline" size={64} color={theme.textLight} />
-            <Text style={styles.emptyTitle}>Your cart is empty</Text>
-            <Pressable onPress={() => router.back()} style={styles.emptyBtn}>
-              <Text style={styles.emptyBtnText}>Browse Vendors</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <>
-            <View style={styles.vendorHeader}>
-              <Text style={styles.vendorLabel}>ORDERING FROM</Text>
-              <Text style={styles.vendorName}>{cart[0].vendor}</Text>
+        <View style={styles.vendorHeader}>
+          <Text style={styles.vendorLabel}>ORDERING FROM</Text>
+          <Text style={styles.vendorName}>{cart[0]?.vendor || "Vendor"}</Text>
+        </View>
+
+        {cart.map((item) => (
+          <View key={item.id} style={styles.cartItem}>
+            <View style={styles.itemInfo}>
+              <Text style={styles.itemName}>{item.name}</Text>
+              <Text style={styles.itemPrice}>
+                ₦{item.price.toLocaleString()}
+              </Text>
             </View>
-
-            <View style={styles.itemsList}>
-              {cart.map((item) => (
-                <View key={item.id} style={styles.cartItem}>
-                  <View style={styles.itemInfo}>
-                    <Text style={styles.itemName}>{item.name}</Text>
-                    <Text style={styles.itemPrice}>
-                      ₦{item.price.toLocaleString()}
-                    </Text>
-                  </View>
-
-                  <View style={styles.qtyRow}>
-                    <Pressable
-                      style={styles.qtyBtn}
-                      onPress={() => updateQuantity(item.id, -1)}
-                    >
-                      <Ionicons name="remove" size={16} color={theme.primary} />
-                    </Pressable>
-                    <Text style={styles.qtyText}>{item.quantity}</Text>
-                    <Pressable
-                      style={styles.qtyBtn}
-                      onPress={() => updateQuantity(item.id, 1)}
-                    >
-                      <Ionicons name="add" size={16} color={theme.primary} />
-                    </Pressable>
-                  </View>
-                </View>
-              ))}
-            </View>
-
-            <View style={styles.formSection}>
-              <Text style={styles.sectionTitle}>Delivery Details</Text>
-
-              {/* NEW: Zone Selection */}
-              <Text style={styles.label}>Select Delivery Zone *</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 10, marginBottom: 16 }}
+            <View style={styles.qtyRow}>
+              <Pressable
+                style={styles.qtyBtn}
+                onPress={() => updateQuantity(item.id, -1)}
               >
-                {zones.map((z) => (
-                  <Pressable
-                    key={z.id}
-                    style={[
-                      styles.zoneChip,
-                      selectedZoneId === z.id && styles.zoneChipActive,
-                    ]}
-                    onPress={() => setSelectedZoneId(z.id)}
-                  >
-                    <Text
-                      style={[
-                        styles.zoneChipText,
-                        selectedZoneId === z.id && styles.zoneChipTextActive,
-                      ]}
-                    >
-                      {z.name} (₦{z.fee_kobo / 100})
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              <Text style={styles.label}>Delivery Address *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. Hostel B, Room 12"
-                placeholderTextColor={theme.textLight}
-                value={address}
-                onChangeText={setAddress}
-              />
-
-              <Text style={styles.label}>Phone Number *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. 08012345678"
-                placeholderTextColor={theme.textLight}
-                value={phone}
-                onChangeText={setPhone}
-                keyboardType="phone-pad"
-                maxLength={15}
-              />
-
-              <Text style={styles.label}>Delivery Note (Optional)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. Call me when you arrive"
-                placeholderTextColor={theme.textLight}
-                value={note}
-                onChangeText={setNote}
-              />
+                <Ionicons name="remove" size={16} color={theme.primary} />
+              </Pressable>
+              <Text style={styles.qtyText}>{item.quantity}</Text>
+              <Pressable
+                style={styles.qtyBtn}
+                onPress={() => updateQuantity(item.id, 1)}
+              >
+                <Ionicons name="add" size={16} color={theme.primary} />
+              </Pressable>
             </View>
+          </View>
+        ))}
 
-            <View style={styles.summary}>
-              <View style={styles.summaryRow}>
-                <Text style={styles.summaryLabel}>Subtotal</Text>
-                <Text style={styles.summaryValue}>
-                  ₦{cartTotal.toLocaleString()}
-                </Text>
-              </View>
-              <View style={styles.summaryRow}>
-                <Text style={styles.summaryLabel}>Delivery Fee</Text>
-                <Text style={styles.summaryValue}>
-                  ₦{deliveryFeeNaira.toLocaleString()}
-                </Text>
-              </View>
-              <View style={styles.divider} />
-              <View style={styles.summaryRow}>
-                <Text style={styles.totalLabel}>Total</Text>
-                <Text style={styles.totalValue}>
-                  ₦{finalTotal.toLocaleString()}
-                </Text>
-              </View>
-            </View>
-          </>
-        )}
-      </ScrollView>
+        <View style={styles.formSection}>
+          <Text style={styles.sectionTitle}>Delivery Details</Text>
 
-      {cart.length > 0 && (
-        <View style={styles.footer}>
-          <Pressable
-            style={styles.checkoutBtn}
-            onPress={handleCheckout}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
+          <Text style={styles.label}>Select Drop-off Point *</Text>
+          {zonesLoading ? (
+            <ActivityIndicator />
+          ) : (
+            <Pressable
+              style={styles.dropdown}
+              onPress={() => setShowDropdown(true)}
+            >
+              <Text
+                style={
+                  selectedPoint
+                    ? styles.dropdownText
+                    : styles.dropdownPlaceholder
+                }
+              >
+                {selectedPoint ? selectedPoint.name : "Choose a location..."}
+              </Text>
+              <Ionicons name="chevron-down" size={20} color={theme.textGray} />
+            </Pressable>
+          )}
+
+          <Text style={styles.label}>Block / Room / Landmark *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g. Block B, Room 12, beside the water tank"
+            value={address}
+            onChangeText={setAddress}
+          />
+
+          <Text style={styles.label}>Phone Number *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g. 08012345678"
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            maxLength={15}
+          />
+
+          <Text style={styles.label}>Delivery Note (Optional)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g. Call me when you arrive"
+            value={note}
+            onChangeText={setNote}
+          />
+        </View>
+
+        <View style={styles.summary}>
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Subtotal</Text>
+            <Text style={styles.summaryValue}>
+              ₦{cartTotal.toLocaleString()}
+            </Text>
+          </View>
+
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Delivery Fee</Text>
+            {!selectedPoint ? (
+              <Text style={styles.summaryHint}>Choose a drop-off point</Text>
+            ) : quoting ? (
+              <ActivityIndicator size="small" />
+            ) : quoteError ? (
+              <Text style={styles.errorText}>{quoteError}</Text>
             ) : (
-              <Text style={styles.checkoutBtnText}>
-                Place Order • ₦{finalTotal.toLocaleString()}
+              <Text style={styles.summaryValue}>
+                ₦{((deliveryFeeKobo ?? 0) / 100).toLocaleString()}
               </Text>
             )}
-          </Pressable>
+          </View>
+
+          {serviceFeeKobo > 0 && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Service Fee</Text>
+              <Text style={styles.summaryValue}>
+                ₦{(serviceFeeKobo / 100).toLocaleString()}
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.divider} />
+
+          <View style={styles.summaryRow}>
+            <Text style={styles.totalLabel}>Total</Text>
+            {deliveryFeeKobo === null ? (
+              <Text style={styles.summaryHint}>Shown after you choose</Text>
+            ) : (
+              <Text style={styles.totalValue}>
+                ₦{totalNaira.toLocaleString()}
+              </Text>
+            )}
+          </View>
         </View>
-      )}
+      </ScrollView>
+
+      <View style={styles.footer}>
+        <Pressable
+          style={[
+            styles.checkoutBtn,
+            (loading || quoting || deliveryFeeKobo === null) &&
+              styles.checkoutBtnDisabled,
+          ]}
+          onPress={handleCheckout}
+          disabled={
+            loading || quoting || !!quoteError || deliveryFeeKobo === null
+          }
+        >
+          {loading ? (
+            <ActivityIndicator color="#FFF" />
+          ) : (
+            <Text style={styles.checkoutBtnText}>
+              {deliveryFeeKobo === null
+                ? "Choose a drop-off point"
+                : `Place Order • ₦${totalNaira.toLocaleString()}`}
+            </Text>
+          )}
+        </Pressable>
+      </View>
+
+      <Modal visible={showDropdown} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Select Drop-off Point</Text>
+            <FlatList
+              data={dropoffPoints}
+              keyExtractor={(item) => item.id}
+              renderItem={({ item }) => (
+                <Pressable
+                  style={styles.modalItem}
+                  onPress={() => {
+                    setSelectedPoint(item);
+                    setShowDropdown(false);
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modalItemText}>{item.name}</Text>
+                    <Text style={styles.modalItemZone}>{item.zone_name}</Text>
+                  </View>
+                  {selectedPoint?.id === item.id && (
+                    <Ionicons
+                      name="checkmark"
+                      size={20}
+                      color={theme.primary}
+                    />
+                  )}
+                </Pressable>
+              )}
+            />
+            <Pressable
+              style={styles.modalClose}
+              onPress={() => setShowDropdown(false)}
+            >
+              <Text style={styles.modalCloseText}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -311,28 +350,6 @@ function createStyles(t: Theme) {
     },
     headerTitle: { fontSize: 18, fontWeight: "800", color: t.textDark },
     scrollBody: { paddingHorizontal: 20, paddingBottom: 40, flexGrow: 1 },
-
-    emptyBox: {
-      flex: 1,
-      justifyContent: "center",
-      alignItems: "center",
-      marginTop: 100,
-    },
-    emptyTitle: {
-      fontSize: 20,
-      fontWeight: "800",
-      color: t.textDark,
-      marginTop: 20,
-    },
-    emptyBtn: {
-      marginTop: 24,
-      paddingVertical: 14,
-      paddingHorizontal: 24,
-      backgroundColor: t.primary + "15",
-      borderRadius: 12,
-    },
-    emptyBtnText: { color: t.primary, fontWeight: "800", fontSize: 15 },
-
     vendorHeader: { marginVertical: 20 },
     vendorLabel: {
       fontSize: 10,
@@ -342,8 +359,6 @@ function createStyles(t: Theme) {
       marginBottom: 4,
     },
     vendorName: { fontSize: 20, fontWeight: "800", color: t.textDark },
-
-    itemsList: { marginBottom: 20 },
     cartItem: {
       flexDirection: "row",
       alignItems: "center",
@@ -360,7 +375,6 @@ function createStyles(t: Theme) {
       marginBottom: 4,
     },
     itemPrice: { fontSize: 14, fontWeight: "800", color: t.primary },
-
     qtyRow: { flexDirection: "row", alignItems: "center", gap: 12 },
     qtyBtn: {
       width: 32,
@@ -377,7 +391,6 @@ function createStyles(t: Theme) {
       minWidth: 16,
       textAlign: "center",
     },
-
     formSection: { marginTop: 10, marginBottom: 20 },
     sectionTitle: {
       fontSize: 18,
@@ -402,29 +415,20 @@ function createStyles(t: Theme) {
       borderColor: t.border,
       marginBottom: 16,
     },
-
-    // NEW STYLES FOR ZONES
-    zoneChip: {
-      paddingHorizontal: 16,
-      paddingVertical: 10,
-      borderRadius: 12,
+    dropdown: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
       backgroundColor: t.card,
+      borderRadius: 14,
+      paddingHorizontal: 16,
+      paddingVertical: 16,
       borderWidth: 1,
       borderColor: t.border,
+      marginBottom: 16,
     },
-    zoneChipActive: {
-      backgroundColor: t.primary,
-      borderColor: t.primary,
-    },
-    zoneChipText: {
-      fontSize: 14,
-      fontWeight: "600",
-      color: t.textDark,
-    },
-    zoneChipTextActive: {
-      color: "#FFFFFF",
-    },
-
+    dropdownText: { fontSize: 15, color: t.textDark },
+    dropdownPlaceholder: { fontSize: 15, color: t.textLight },
     summary: {
       marginTop: 10,
       padding: 20,
@@ -434,14 +438,22 @@ function createStyles(t: Theme) {
     summaryRow: {
       flexDirection: "row",
       justifyContent: "space-between",
+      alignItems: "center",
       marginBottom: 12,
     },
     summaryLabel: { fontSize: 14, color: t.textGray },
     summaryValue: { fontSize: 14, fontWeight: "600", color: t.textDark },
+    summaryHint: { fontSize: 12, color: t.textLight },
+    errorText: {
+      color: "#DC2626",
+      fontSize: 12,
+      flexShrink: 1,
+      textAlign: "right",
+      marginLeft: 12,
+    },
     divider: { height: 1, backgroundColor: t.border, marginVertical: 12 },
     totalLabel: { fontSize: 18, fontWeight: "800", color: t.textDark },
     totalValue: { fontSize: 20, fontWeight: "800", color: t.primary },
-
     footer: {
       padding: 20,
       paddingBottom: 20,
@@ -456,6 +468,38 @@ function createStyles(t: Theme) {
       justifyContent: "center",
       alignItems: "center",
     },
+    checkoutBtnDisabled: { opacity: 0.5 },
     checkoutBtnText: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: "rgba(0,0,0,0.5)",
+      justifyContent: "flex-end",
+    },
+    modalContent: {
+      backgroundColor: t.background,
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      padding: 20,
+      maxHeight: "70%",
+    },
+    modalTitle: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: t.textDark,
+      marginBottom: 16,
+      textAlign: "center",
+    },
+    modalItem: {
+      paddingVertical: 16,
+      borderBottomWidth: 1,
+      borderBottomColor: t.hairline,
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+    },
+    modalItemText: { fontSize: 16, color: t.textDark },
+    modalItemZone: { fontSize: 12, color: t.textLight, marginTop: 2 },
+    modalClose: { marginTop: 20, paddingVertical: 16, alignItems: "center" },
+    modalCloseText: { fontSize: 16, color: "#DC2626", fontWeight: "700" },
   });
 }

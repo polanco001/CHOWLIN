@@ -17,6 +17,8 @@ import { VendorsModule } from './vendors/vendors.module';
 import { MenusModule } from './menus/menus.module';
 import { WalletModule } from './wallet/wallet.module';
 import { PaymentsModule } from './payments/payments.module';
+import { PlatformModule } from './platform/platform.module';
+import { AuthGuard } from './auth/auth.guard';
 
 @Module({
   imports: [
@@ -44,6 +46,7 @@ import { PaymentsModule } from './payments/payments.module';
     MenusModule,
     WalletModule,
     PaymentsModule,
+    PlatformModule,
     AuthModule,
     MeModule,
   ],
@@ -53,6 +56,7 @@ import { PaymentsModule } from './payments/payments.module';
     OrdersService,
     OrderExpiryService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: AuthGuard },
   ],
 })
 export class AppModule {}

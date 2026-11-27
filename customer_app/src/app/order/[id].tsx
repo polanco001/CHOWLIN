@@ -1,10 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
-import { useCallback, useState } from "react";
+import { useFlutterwaveCheckout } from "flutterwave-react-native";
+import { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -40,66 +41,81 @@ export default function OrderTrackingScreen() {
 
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [paying, setPaying] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const verifyInterval = useRef<any>(null);
 
   const loadOrder = useCallback(async () => {
     if (!token || !id) return;
-    setLoading(true);
     const res = await api.getOrderDetails(token, id as string);
     if (res.success) setOrder(res.data);
-    setLoading(false);
+    return res.success ? res.data : null;
   }, [token, id]);
 
   useFocusEffect(
     useCallback(() => {
-      loadOrder();
+      setLoading(true);
+      loadOrder().finally(() => setLoading(false));
     }, [loadOrder]),
   );
 
-  const handlePayWithFlutterwave = async () => {
-    if (!token || !order) return;
-    setPaying(true);
+  // Initialize the Flutterwave hook
+  const handleFlutterPayment = useFlutterwaveCheckout({
+    public_key: process.env.EXPO_PUBLIC_FLW_PUBLIC_KEY as string,
+    tx_ref: `CHW-${Date.now()}`,
+    amount: order ? order.total_kobo / 100 : 0,
+    currency: "NGN",
+    payment_options: "card",
+    customer: {
+      email: "customer@chowlin.com", // Ideally pull from AuthContext
+      phone_number: order?.customer_phone || "",
+      name: "Chowlin Customer",
+    },
+    customizations: {
+      title: "Chowlin Payment",
+      description: `Payment for order ${order?.id?.slice(0, 8)}`,
+    },
+    callback: (response) => {
+      // When payment is done, close the flutterwave modal and show verifying overlay
+      setVerifying(true);
 
-    const res = await api.initializePayment(
-      token,
-      "flutterwave",
-      order.total_kobo,
-      order.id,
-    );
+      let attempts = 0;
+      // Poll the backend to see if the webhook has confirmed the order
+      verifyInterval.current = setInterval(async () => {
+        attempts++;
+        const updated = await loadOrder();
 
-    if (res.success && res.data?.checkoutUrl) {
-      // Open Flutterwave Checkout in Browser
-      await WebBrowser.openBrowserAsync(res.data.checkoutUrl);
+        if (updated && updated.status !== "pending_payment") {
+          clearInterval(verifyInterval.current);
+          setVerifying(false);
+        } else if (attempts >= 8) {
+          clearInterval(verifyInterval.current);
+          setVerifying(false);
+          Alert.alert(
+            "Payment Pending",
+            "We are still waiting for the bank. Please refresh in a minute.",
+          );
+        }
+      }, 2000);
+    },
+    onAbort: () => {
+      Alert.alert("Cancelled", "Payment was cancelled.");
+    },
+  });
 
-      // When user returns, reload the order to check if webhook updated it
-      await loadOrder();
-    } else {
-      Alert.alert(
-        "Payment Error",
-        res.message || "Could not initialize payment.",
-      );
-    }
-    setPaying(false);
-  };
-
-  if (loading) {
+  if (loading)
     return (
       <SafeAreaView style={styles.container}>
         <ActivityIndicator size="large" style={{ marginTop: 50 }} />
       </SafeAreaView>
     );
-  }
-
-  if (!order) {
+  if (!order)
     return (
       <SafeAreaView style={styles.container}>
         <Text style={{ padding: 20 }}>Order not found.</Text>
       </SafeAreaView>
     );
-  }
 
   const currentStepIndex = STEPS.findIndex((s) => s.status === order.status);
-  // If order is awaiting_vendor, we consider it past 'paid' in the timeline
   const displayIndex =
     order.status === "awaiting_vendor"
       ? 1
@@ -119,13 +135,12 @@ export default function OrderTrackingScreen() {
 
       <ScrollView contentContainerStyle={{ padding: 20 }}>
         <Text style={{ fontSize: 24, fontWeight: "800", marginBottom: 8 }}>
-          {order.vendors?.name || "Vendor"}
+          {order.vendors?.name}
         </Text>
         <Text style={{ fontSize: 16, color: theme.textGray, marginBottom: 20 }}>
           Total: ₦{(order.total_kobo / 100).toLocaleString()}
         </Text>
 
-        {/* PAYMENT BLOCK */}
         {order.status === "pending_payment" && (
           <View style={styles.payBox}>
             <Text style={styles.payTitle}>Payment Required</Text>
@@ -133,25 +148,41 @@ export default function OrderTrackingScreen() {
               Your order has been created. Complete payment to send it to the
               vendor.
             </Text>
-
             <Pressable
               style={styles.payBtn}
-              onPress={handlePayWithFlutterwave}
-              disabled={paying}
+              onPress={() => {
+                // This triggers the in-app Flutterwave modal
+                handleFlutterPayment({
+                  callback: (response) => {
+                    setVerifying(true);
+                    let attempts = 0;
+                    verifyInterval.current = setInterval(async () => {
+                      attempts++;
+                      const updated = await loadOrder();
+                      if (updated && updated.status !== "pending_payment") {
+                        clearInterval(verifyInterval.current);
+                        setVerifying(false);
+                      } else if (attempts >= 8) {
+                        clearInterval(verifyInterval.current);
+                        setVerifying(false);
+                        Alert.alert(
+                          "Payment Pending",
+                          "We are still waiting for the bank. Please refresh in a minute.",
+                        );
+                      }
+                    }, 2000);
+                  },
+                  onAbort: () =>
+                    Alert.alert("Cancelled", "Payment was cancelled."),
+                });
+              }}
             >
-              {paying ? (
-                <ActivityIndicator color="#FFF" />
-              ) : (
-                <>
-                  <Ionicons name="card" size={20} color="#FFF" />
-                  <Text style={styles.payBtnText}>Pay with Flutterwave</Text>
-                </>
-              )}
+              <Ionicons name="card" size={20} color="#FFF" />
+              <Text style={styles.payBtnText}>Pay with Flutterwave</Text>
             </Pressable>
           </View>
         )}
 
-        {/* TIMELINE */}
         <View style={{ marginTop: 20 }}>
           {STEPS.map((step, index) => {
             const done = index <= displayIndex;
@@ -192,6 +223,19 @@ export default function OrderTrackingScreen() {
           })}
         </View>
       </ScrollView>
+
+      {/* Smooth Verification Overlay */}
+      <Modal visible={verifying} transparent animationType="fade">
+        <View style={styles.verifyOverlay}>
+          <View style={styles.verifyBox}>
+            <ActivityIndicator size="large" color={theme.primary} />
+            <Text style={styles.verifyTitle}>Verifying Payment</Text>
+            <Text style={styles.verifyText}>
+              Please wait while we confirm your transaction securely...
+            </Text>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -237,5 +281,26 @@ function createStyles(t: Theme) {
       gap: 8,
     },
     payBtnText: { color: "#FFF", fontSize: 16, fontWeight: "700" },
+    verifyOverlay: {
+      flex: 1,
+      backgroundColor: "rgba(0,0,0,0.6)",
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    verifyBox: {
+      backgroundColor: "#FFF",
+      padding: 30,
+      borderRadius: 20,
+      alignItems: "center",
+      width: "80%",
+    },
+    verifyTitle: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: "#000",
+      marginTop: 16,
+      marginBottom: 8,
+    },
+    verifyText: { fontSize: 14, color: "#666", textAlign: "center" },
   });
 }

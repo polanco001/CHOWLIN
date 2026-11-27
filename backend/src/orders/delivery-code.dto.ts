@@ -1,10 +1,11 @@
 import { IsString, Matches } from 'class-validator';
 
-// Customer delivery code. Format: CHW-XXXX-YY (spec 14.5).
+// Customer delivery code: a random 5-digit code, given by the customer to the rider.
+// Send it as a string, for example "04821".
 export class DeliveryCodeDto {
   @IsString()
-  @Matches(/^CHW-[A-Z0-9]{4}-[A-Z]{2}$/i, {
-    message: 'Delivery code must look like CHW-XXXX-YY',
+  @Matches(/^\d{5}$/, {
+    message: 'Delivery code must be 5 digits',
   })
   code!: string;
 }
