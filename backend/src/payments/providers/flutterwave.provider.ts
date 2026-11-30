@@ -95,8 +95,6 @@ export class FlutterwaveProvider implements IPaymentProvider {
   private async createBankTransferPayment(
     input: CreatePaymentInput,
   ): Promise<PaymentSession> {
-    // Flutterwave's NGN dynamic virtual-account endpoint
-    // accepts the amount in whole Naira.
     if (
       !Number.isSafeInteger(input.amountKobo) ||
       input.amountKobo <= 0 ||
@@ -179,10 +177,6 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return null;
     }
 
-    // Flutterwave commonly returns:
-    // 2026-06-10 18:48:49
-    //
-    // Interpret timezone-less timestamps as Nigeria time (UTC+1).
     let normalized = value.trim();
 
     if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(normalized)) {
@@ -258,6 +252,77 @@ export class FlutterwaveProvider implements IPaymentProvider {
     return data;
   }
 
+  /**
+   * Converts Flutterwave's verified transaction into Chowlin's
+   * standard verified-payment response.
+   */
+  private parseVerifiedTransaction(
+    transaction: any,
+    expectedReference: string,
+    expectedProviderReference?: string,
+  ): VerifiedPayment {
+    if (
+      transaction?.status !== 'successful' ||
+      transaction?.currency !== 'NGN'
+    ) {
+      return {
+        isSuccessful: false,
+        retryable: transaction?.status === 'pending',
+        reason: 'Transaction is not successfully completed in NGN',
+      };
+    }
+
+    const amountNaira = Number(transaction.amount);
+    const amountKobo = Math.round(amountNaira * 100);
+
+    if (
+      !Number.isSafeInteger(amountKobo) ||
+      amountKobo <= 0 ||
+      String(transaction.tx_ref) !== expectedReference ||
+      (
+        expectedProviderReference !== undefined &&
+        String(transaction.id) !== expectedProviderReference
+      )
+    ) {
+      return {
+        isSuccessful: false,
+        retryable: false,
+        reason: 'Flutterwave transaction details do not match the payment',
+      };
+    }
+
+    let method: PaymentMethod;
+
+    if (transaction.payment_type === 'card') {
+      method = 'card';
+    } else if (
+      transaction.payment_type === 'bank_transfer' ||
+      transaction.payment_type === 'banktransfer' ||
+      transaction.payment_type === 'account'
+    ) {
+      method = 'bank_transfer';
+    } else {
+      return {
+        isSuccessful: false,
+        retryable: false,
+        reason: 'Unsupported Flutterwave payment method',
+      };
+    }
+
+    return {
+      isSuccessful: true,
+      amountKobo,
+      currency: transaction.currency,
+      reference: String(transaction.tx_ref),
+      providerReference: String(transaction.id),
+      method,
+    };
+  }
+
+  /**
+   * Verifies a transaction using Flutterwave's transaction ID.
+   * This remains available for webhook verification.
+   */
   async verifyPayment(
     providerReference: string,
   ): Promise<VerifiedPayment> {
@@ -328,60 +393,118 @@ export class FlutterwaveProvider implements IPaymentProvider {
       };
     }
 
-    const transaction = data?.data;
+    return this.parseVerifiedTransaction(
+      data?.data,
+      String(data?.data?.tx_ref ?? ''),
+      providerReference,
+    );
+  }
 
+  /**
+   * Verifies a payment using Chowlin's own reference (tx_ref).
+   *
+   * This is used by the background payment checker when a webhook
+   * has not yet supplied Flutterwave's transaction ID.
+   */
+  async verifyPaymentByReference(
+    reference: string,
+  ): Promise<VerifiedPayment> {
     if (
-      transaction?.status !== 'successful' ||
-      transaction?.currency !== 'NGN'
-    ) {
-      return {
-        isSuccessful: false,
-        retryable: transaction?.status === 'pending',
-        reason: 'Transaction is not successfully completed in NGN',
-      };
-    }
-
-    const amountNaira = Number(transaction.amount);
-    const amountKobo = Math.round(amountNaira * 100);
-
-    if (
-      !Number.isSafeInteger(amountKobo) ||
-      amountKobo <= 0 ||
-      !transaction.tx_ref ||
-      String(transaction.id) !== providerReference
+      typeof reference !== 'string' ||
+      !reference.trim()
     ) {
       return {
         isSuccessful: false,
         retryable: false,
-        reason: 'Flutterwave transaction details are invalid',
+        reason: 'Invalid Chowlin payment reference',
       };
     }
 
-    let method: PaymentMethod;
+    const normalizedReference = reference.trim();
 
-    if (transaction.payment_type === 'card') {
-      method = 'card';
-    } else if (
-      transaction.payment_type === 'bank_transfer' ||
-      transaction.payment_type === 'banktransfer'
+    let response: Response;
+
+    try {
+      const url = new URL(
+        `${this.baseUrl}/transactions/verify_by_reference`,
+      );
+
+      url.searchParams.set('tx_ref', normalizedReference);
+
+      response = await fetch(url.toString(), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.secretKey}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Flutterwave reference verification failed for ${normalizedReference}: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+      );
+
+      throw new ServiceUnavailableException(
+        'Flutterwave verification is temporarily unavailable',
+      );
+    }
+
+    if (
+      response.status === 408 ||
+      response.status === 429 ||
+      response.status >= 500
     ) {
-      method = 'bank_transfer';
-    } else {
+      throw new ServiceUnavailableException(
+        'Flutterwave verification is temporarily unavailable',
+      );
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw new InternalServerErrorException(
+        'Flutterwave verification configuration error',
+      );
+    }
+
+    let data: any;
+
+    try {
+      data = await response.json();
+    } catch {
+      throw new ServiceUnavailableException(
+        'Could not read Flutterwave reference verification response',
+      );
+    }
+
+    // A reference may not have a completed transaction yet.
+    // Treat that as unresolved, not as a failed payment.
+    if (!response.ok || data?.status !== 'success') {
+      const message = String(data?.message ?? '').toLowerCase();
+
+      if (
+        response.status === 404 ||
+        message.includes('not found') ||
+        message.includes('no transaction')
+      ) {
+        return {
+          isSuccessful: false,
+          retryable: true,
+          reason: 'Flutterwave has not found a completed transaction yet',
+        };
+      }
+
       return {
         isSuccessful: false,
         retryable: false,
-        reason: 'Unsupported Flutterwave payment method',
+        reason: 'Flutterwave could not verify this payment reference',
       };
     }
 
-    return {
-      isSuccessful: true,
-      amountKobo,
-      currency: transaction.currency,
-      reference: String(transaction.tx_ref),
-      providerReference: String(transaction.id),
-      method,
-    };
+    return this.parseVerifiedTransaction(
+      data?.data,
+      normalizedReference,
+    );
   }
 
   verifyWebhookSignature(
