@@ -1,6 +1,7 @@
 
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -24,6 +25,219 @@ export class PaymentsService {
     private readonly supabase: SupabaseService,
     private readonly flutterwave: FlutterwaveProvider,
   ) {}
+
+  private formatSessionResponse(
+    session: PaymentSession,
+    reference: string,
+  ) {
+    if (session.method === 'card') {
+      return {
+        method: 'card' as const,
+        checkoutUrl: session.checkoutUrl,
+        reference,
+      };
+    }
+
+    return {
+      method: 'bank_transfer' as const,
+      accountNumber: session.accountNumber,
+      bankName: session.bankName,
+      accountName: session.accountName,
+      note: session.note,
+      orderRef: session.orderRef,
+      flwReference: session.flwReference,
+      expiresAt: session.expiresAt,
+      reference,
+    };
+  }
+
+  private formatExistingAttempt(attempt: any) {
+    if (attempt.method === 'card') {
+      if (
+        typeof attempt.checkout_url !== 'string' ||
+        !attempt.checkout_url.startsWith('https://')
+      ) {
+        return null;
+      }
+
+      return {
+        method: 'card' as const,
+        checkoutUrl: attempt.checkout_url,
+        reference: attempt.reference,
+      };
+    }
+
+    if (attempt.method === 'bank_transfer') {
+      if (
+        typeof attempt.virtual_account_number !== 'string' ||
+        typeof attempt.virtual_account_bank_name !== 'string' ||
+        typeof attempt.virtual_account_order_ref !== 'string' ||
+        typeof attempt.virtual_account_flw_ref !== 'string' ||
+        typeof attempt.virtual_account_expires_at !== 'string'
+      ) {
+        return null;
+      }
+
+      return {
+        method: 'bank_transfer' as const,
+        accountNumber: attempt.virtual_account_number,
+        bankName: attempt.virtual_account_bank_name,
+        accountName: attempt.virtual_account_name ?? undefined,
+        note: attempt.virtual_account_note ?? undefined,
+        orderRef: attempt.virtual_account_order_ref,
+        flwReference: attempt.virtual_account_flw_ref,
+        expiresAt: attempt.virtual_account_expires_at,
+        reference: attempt.reference,
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Finds the active Flutterwave attempt for an order.
+   * Protected by payment_attempts_one_active_flutterwave_order.
+   */
+  private async findActiveOrderAttempt(orderId: string) {
+    const { data, error } = await this.supabase.admin
+      .from('payment_attempts')
+      .select('*')
+      .eq('order_id', orderId)
+      .eq('provider', this.webhookProvider)
+      .in('status', ['initialized', 'pending'])
+      .maybeSingle();
+
+    if (error) {
+      this.logger.error(
+        `Active order payment lookup failed: ${error.message}`,
+      );
+
+      throw new InternalServerErrorException(
+        'Could not check for an existing order payment',
+      );
+    }
+
+    return data;
+  }
+
+  /**
+   * Finds the active Flutterwave wallet top-up for a customer.
+   * Wallet top-ups have order_id = null.
+   * Protected by payment_attempts_one_active_flutterwave_wallet_topup.
+   */
+  private async findActiveWalletTopUpAttempt(userId: string) {
+    const { data, error } = await this.supabase.admin
+      .from('payment_attempts')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('provider', this.webhookProvider)
+      .is('order_id', null)
+      .in('status', ['initialized', 'pending'])
+      .maybeSingle();
+
+    if (error) {
+      this.logger.error(
+        `Active wallet top-up lookup failed: ${error.message}`,
+      );
+
+      throw new InternalServerErrorException(
+        'Could not check for an existing wallet top-up',
+      );
+    }
+
+    return data;
+  }
+
+  /**
+   * Restores an existing order payment.
+   */
+  private restoreActiveOrderAttempt(
+    attempt: any,
+    userId: string,
+    orderId: string,
+    amountKobo: number,
+  ) {
+    if (attempt.user_id !== userId) {
+      throw new ConflictException(
+        'An active payment already exists for this order',
+      );
+    }
+
+    if (
+      attempt.order_id !== orderId ||
+      attempt.amount_kobo !== amountKobo
+    ) {
+      throw new ConflictException(
+        'The existing payment attempt does not match the current order',
+      );
+    }
+
+    if (attempt.status === 'initialized') {
+      throw new ServiceUnavailableException(
+        'A payment for this order is still being initialized. Do not start another attempt.',
+      );
+    }
+
+    if (attempt.status === 'pending') {
+      const restored = this.formatExistingAttempt(attempt);
+
+      if (restored) {
+        return restored;
+      }
+
+      throw new ServiceUnavailableException(
+        'The existing payment session is incomplete. Do not create another payment attempt.',
+      );
+    }
+
+    throw new ConflictException(
+      'An active payment attempt already exists for this order',
+    );
+  }
+
+  /**
+   * Restores an existing wallet top-up.
+   * Never creates another provider charge while one is active.
+   */
+  private restoreActiveWalletTopUpAttempt(
+    attempt: any,
+    userId: string,
+    amountKobo: number,
+  ) {
+    if (attempt.user_id !== userId || attempt.order_id !== null) {
+      throw new ConflictException(
+        'An active wallet top-up already exists',
+      );
+    }
+
+    if (attempt.amount_kobo !== amountKobo) {
+      throw new ConflictException(
+        'An active wallet top-up already exists with a different amount. Complete or resolve it before starting another.',
+      );
+    }
+
+    if (attempt.status === 'initialized') {
+      throw new ServiceUnavailableException(
+        'Your previous wallet top-up is still being initialized. Do not start another payment.',
+      );
+    }
+
+    if (attempt.status === 'pending') {
+      const restored = this.formatExistingAttempt(attempt);
+
+      if (restored) {
+        return restored;
+      }
+
+      throw new ServiceUnavailableException(
+        'Your existing wallet top-up session is incomplete. Do not create another payment attempt.',
+      );
+    }
+
+    throw new ConflictException(
+      'An active wallet top-up already exists',
+    );
+  }
 
   async initializePayment(
     userId: string,
@@ -114,14 +328,16 @@ export class PaymentsService {
         );
       }
 
-      if (
-        existing.status === 'pending' &&
-        existing.checkout_url
-      ) {
-        return {
-          checkoutUrl: existing.checkout_url,
-          reference: existing.reference,
-        };
+      if (existing.status === 'pending') {
+        const restored = this.formatExistingAttempt(existing);
+
+        if (restored) {
+          return restored;
+        }
+
+        throw new ServiceUnavailableException(
+          'The existing payment session is incomplete. Do not create another payment attempt.',
+        );
       }
 
       if (existing.status === 'initialized') {
@@ -139,6 +355,33 @@ export class PaymentsService {
       throw new BadRequestException(
         'This payment attempt failed. Start a new attempt with a new idempotency key.',
       );
+    }
+
+    // Check for an existing active attempt before inserting.
+    if (dto.orderId) {
+      const activeOrderAttempt = await this.findActiveOrderAttempt(
+        dto.orderId,
+      );
+
+      if (activeOrderAttempt) {
+        return this.restoreActiveOrderAttempt(
+          activeOrderAttempt,
+          userId,
+          dto.orderId,
+          amountKobo,
+        );
+      }
+    } else {
+      const activeWalletAttempt =
+        await this.findActiveWalletTopUpAttempt(userId);
+
+      if (activeWalletAttempt) {
+        return this.restoreActiveWalletTopUpAttempt(
+          activeWalletAttempt,
+          userId,
+          amountKobo,
+        );
+      }
     }
 
     const reference = `CHW-${randomUUID()}`;
@@ -161,8 +404,8 @@ export class PaymentsService {
         .single();
 
     if (insertError || !attempt) {
-      // Handle a concurrent request using the same idempotency key.
       if (insertError?.code === '23505') {
+        // First check whether the same idempotency key won the race.
         const concurrentAttempt = await findExistingAttempt();
 
         if (concurrentAttempt) {
@@ -177,24 +420,50 @@ export class PaymentsService {
             );
           }
 
-          if (
-            concurrentAttempt.status === 'pending' &&
-            concurrentAttempt.checkout_url
-          ) {
-            return {
-              checkoutUrl: concurrentAttempt.checkout_url,
-              reference: concurrentAttempt.reference,
-            };
+          if (concurrentAttempt.status === 'pending') {
+            const restored =
+              this.formatExistingAttempt(concurrentAttempt);
+
+            if (restored) {
+              return restored;
+            }
           }
 
           throw new ServiceUnavailableException(
             'This payment attempt is already being processed or remains unresolved.',
           );
         }
+
+        // A different idempotency key may have created the active attempt.
+        if (dto.orderId) {
+          const activeOrderAttempt = await this.findActiveOrderAttempt(
+            dto.orderId,
+          );
+
+          if (activeOrderAttempt) {
+            return this.restoreActiveOrderAttempt(
+              activeOrderAttempt,
+              userId,
+              dto.orderId,
+              amountKobo,
+            );
+          }
+        } else {
+          const activeWalletAttempt =
+            await this.findActiveWalletTopUpAttempt(userId);
+
+          if (activeWalletAttempt) {
+            return this.restoreActiveWalletTopUpAttempt(
+              activeWalletAttempt,
+              userId,
+              amountKobo,
+            );
+          }
+        }
       }
 
       this.logger.error(
-        `Payment attempt creation failed: ${insertError?.message}`,
+        `Payment attempt creation failed: ${insertError?.message ?? 'No attempt row returned'}`,
       );
 
       throw new InternalServerErrorException(
@@ -213,12 +482,36 @@ export class PaymentsService {
         method: dto.method,
       });
 
+      if (session.method !== dto.method) {
+        throw new InternalServerErrorException(
+          'Flutterwave returned an unexpected payment session',
+        );
+      }
+
       if (
-        !session?.checkoutUrl ||
-        !session.checkoutUrl.startsWith('https://')
+        session.method === 'card' &&
+        (
+          typeof session.checkoutUrl !== 'string' ||
+          !session.checkoutUrl.startsWith('https://')
+        )
       ) {
         throw new InternalServerErrorException(
           'Flutterwave returned an invalid checkout URL',
+        );
+      }
+
+      if (
+        session.method === 'bank_transfer' &&
+        (
+          !session.accountNumber ||
+          !session.bankName ||
+          !session.orderRef ||
+          !session.flwReference ||
+          !session.expiresAt
+        )
+      ) {
+        throw new InternalServerErrorException(
+          'Flutterwave returned incomplete bank-transfer details',
         );
       }
     } catch (error) {
@@ -249,21 +542,41 @@ export class PaymentsService {
       throw error;
     }
 
-    // Save the checkout URL and move the attempt to pending.
-    const { error: updateError } =
+    // Save the correct session fields for the selected payment method.
+    const sessionUpdate =
+      session.method === 'card'
+        ? {
+            checkout_url: session.checkoutUrl,
+          }
+        : {
+            checkout_url: null,
+            virtual_account_number: session.accountNumber,
+            virtual_account_bank_name: session.bankName,
+            virtual_account_name: session.accountName ?? null,
+            virtual_account_note: session.note ?? null,
+            virtual_account_order_ref: session.orderRef,
+            virtual_account_flw_ref: session.flwReference,
+            virtual_account_expires_at: session.expiresAt,
+          };
+
+    const { data: updatedAttempt, error: updateError } =
       await this.supabase.admin
         .from('payment_attempts')
         .update({
-          checkout_url: session.checkoutUrl,
+          ...sessionUpdate,
           status: 'pending',
           updated_at: new Date().toISOString(),
         })
         .eq('id', attempt.id)
-        .eq('status', 'initialized');
+        .eq('status', 'initialized')
+        .select('id')
+        .maybeSingle();
 
-    if (updateError) {
+    if (updateError || !updatedAttempt) {
       this.logger.error(
-        `Payment session save failed: ${updateError.message}`,
+        `Payment session save failed: ${
+          updateError?.message ?? 'Attempt status changed before session was saved'
+        }`,
       );
 
       throw new InternalServerErrorException(
@@ -271,9 +584,154 @@ export class PaymentsService {
       );
     }
 
+    return this.formatSessionResponse(session, reference);
+  }
+
+  /**
+   * Retrieves the actual database status of a payment.
+   * Only the authenticated payment owner can retrieve it.
+   */
+  async getPaymentStatus(
+    userId: string,
+    reference: string,
+  ) {
+    if (
+      typeof reference !== 'string' ||
+      !reference.trim()
+    ) {
+      throw new BadRequestException(
+        'A valid payment reference is required',
+      );
+    }
+
+    const normalizedReference = reference.trim();
+
+    const { data: attempt, error } =
+      await this.supabase.admin
+        .from('payment_attempts')
+        .select(
+          'reference, order_id, amount_kobo, method, status, created_at, updated_at',
+        )
+        .eq('user_id', userId)
+        .eq('provider', this.webhookProvider)
+        .eq('reference', normalizedReference)
+        .maybeSingle();
+
+    if (error) {
+      this.logger.error(
+        `Payment status lookup failed: ${error.message}`,
+      );
+
+      throw new InternalServerErrorException(
+        'Could not retrieve payment status',
+      );
+    }
+
+    if (!attempt) {
+      return {
+        status: 'not_found' as const,
+        reference: normalizedReference,
+      };
+    }
+
+    const allowedStatuses = [
+      'initialized',
+      'pending',
+      'succeeded',
+      'failed',
+    ];
+
+    const status = allowedStatuses.includes(attempt.status)
+      ? attempt.status
+      : 'unresolved';
+
     return {
-      checkoutUrl: session.checkoutUrl,
-      reference,
+      status,
+      reference: attempt.reference,
+      orderId: attempt.order_id,
+      amountKobo: attempt.amount_kobo,
+      method: attempt.method,
+      createdAt: attempt.created_at,
+      updatedAt: attempt.updated_at,
+    };
+  }
+
+  /**
+   * Restores the customer's latest unresolved Flutterwave payment.
+   *
+   * When orderId is supplied, only that order's payment is returned.
+   * When orderId is omitted, only wallet top-ups are returned.
+   *
+   * This endpoint never creates a new payment attempt.
+   */
+  async getCurrentPayment(
+    userId: string,
+    orderId?: string,
+  ) {
+    let query = this.supabase.admin
+      .from('payment_attempts')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('provider', this.webhookProvider)
+      .in('status', ['initialized', 'pending'])
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (orderId) {
+      query = query.eq('order_id', orderId);
+    } else {
+      // Wallet recovery must never return an order payment.
+      query = query.is('order_id', null);
+    }
+
+    const { data: attempt, error } = await query.maybeSingle();
+
+    if (error) {
+      this.logger.error(
+        `Current payment lookup failed: ${error.message}`,
+      );
+
+      throw new InternalServerErrorException(
+        'Could not retrieve current payment',
+      );
+    }
+
+    if (!attempt) {
+      return {
+        status: 'not_found' as const,
+        payment: null,
+      };
+    }
+
+    if (attempt.status === 'initialized') {
+      return {
+        status: 'initialized' as const,
+        reference: attempt.reference,
+        method: attempt.method,
+        message:
+          'Payment initialization is unresolved. Do not start another payment attempt.',
+      };
+    }
+
+    const payment = this.formatExistingAttempt(attempt);
+
+    if (!payment) {
+      this.logger.error(
+        `Payment session is incomplete for ${attempt.reference}`,
+      );
+
+      return {
+        status: 'unresolved' as const,
+        reference: attempt.reference,
+        method: attempt.method,
+        message:
+          'The payment session could not be restored. Do not create another payment attempt.',
+      };
+    }
+
+    return {
+      status: 'pending' as const,
+      payment,
     };
   }
 
@@ -389,9 +847,15 @@ export class PaymentsService {
     const rawEventId =
       payload?.data?.id ?? payload?.txRef;
 
+    const eventStatus =
+      payload?.data?.status ?? 'unknown';
+
+    // Include the transaction status in the event identity.
+    // Retries of the same status are deduplicated, while a later
+    // successful notification for the same transaction is processed.
     const eventId =
       rawEventId !== undefined && rawEventId !== null
-        ? String(rawEventId)
+        ? `${String(rawEventId)}:${String(eventStatus)}`
         : '';
 
     if (!eventId) {

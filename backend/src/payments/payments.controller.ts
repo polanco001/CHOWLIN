@@ -3,10 +3,12 @@ import { Public } from '../auth/public.decorator';
 import {
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   HttpStatus,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
@@ -30,6 +32,30 @@ export class PaymentsController {
     return this.paymentsService.initializePayment(
       req.user.id,
       dto,
+    );
+  }
+
+  @Get('current')
+  @Roles('customer')
+  getCurrentPayment(
+    @Req() req: { user: AuthUser },
+    @Query('orderId') orderId?: string,
+  ) {
+    return this.paymentsService.getCurrentPayment(
+      req.user.id,
+      orderId,
+    );
+  }
+
+  @Get('status')
+  @Roles('customer')
+  getPaymentStatus(
+    @Req() req: { user: AuthUser },
+    @Query('reference') reference: string,
+  ) {
+    return this.paymentsService.getPaymentStatus(
+      req.user.id,
+      reference,
     );
   }
 

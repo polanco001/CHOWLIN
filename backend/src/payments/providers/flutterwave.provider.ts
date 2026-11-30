@@ -23,6 +23,8 @@ export class FlutterwaveProvider implements IPaymentProvider {
   private readonly secretKey: string;
   private readonly webhookHash: string;
 
+  private readonly baseUrl = 'https://api.flutterwave.com/v3';
+
   constructor(private readonly config: ConfigService) {
     this.secretKey = this.config.getOrThrow<string>('FLW_SECRET_KEY');
     this.webhookHash = this.config.getOrThrow<string>('FLW_WEBHOOK_HASH');
@@ -31,49 +33,183 @@ export class FlutterwaveProvider implements IPaymentProvider {
   async createPayment(
     input: CreatePaymentInput,
   ): Promise<PaymentSession> {
+    if (input.method === 'card') {
+      return this.createCardPayment(input);
+    }
+
+    if (input.method === 'bank_transfer') {
+      return this.createBankTransferPayment(input);
+    }
+
+    throw new BadRequestException(
+      'Unsupported Flutterwave payment method',
+    );
+  }
+
+  private async createCardPayment(
+    input: CreatePaymentInput,
+  ): Promise<PaymentSession> {
+    const data = await this.requestFlutterwave(
+      `${this.baseUrl}/payments`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.secretKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          tx_ref: input.reference,
+          amount: input.amountKobo / 100,
+          currency: 'NGN',
+          redirect_url: input.redirectUrl,
+          payment_options: 'card',
+          customer: {
+            email: input.email,
+          },
+          customizations: {
+            title: 'Chowlin Payment',
+            description: 'Payment for food delivery',
+          },
+        }),
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+
+    const checkoutUrl = data?.data?.link;
+
     if (
-      input.method !== 'card' &&
-      input.method !== 'bank_transfer'
+      typeof checkoutUrl !== 'string' ||
+      !checkoutUrl.startsWith('https://')
     ) {
-      throw new BadRequestException(
-        'Unsupported Flutterwave payment method',
+      throw new InternalServerErrorException(
+        'Flutterwave returned an invalid checkout URL',
       );
     }
 
+    return {
+      method: 'card',
+      checkoutUrl,
+    };
+  }
+
+  private async createBankTransferPayment(
+    input: CreatePaymentInput,
+  ): Promise<PaymentSession> {
+    // Flutterwave's NGN dynamic virtual-account endpoint
+    // accepts the amount in whole Naira.
+    if (
+      !Number.isSafeInteger(input.amountKobo) ||
+      input.amountKobo <= 0 ||
+      input.amountKobo % 100 !== 0
+    ) {
+      throw new BadRequestException(
+        'Bank transfer amount must be a valid whole-Naira amount',
+      );
+    }
+
+    const amountNaira = input.amountKobo / 100;
+
+    const data = await this.requestFlutterwave(
+      `${this.baseUrl}/virtual-account-numbers`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.secretKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          email: input.email,
+          currency: 'NGN',
+          amount: amountNaira,
+          tx_ref: input.reference,
+          is_permanent: false,
+          expires: '3600',
+        }),
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+
+    const account = data?.data;
+
+    if (
+      account?.response_code !== '02' ||
+      typeof account?.account_number !== 'string' ||
+      typeof account?.bank_name !== 'string' ||
+      typeof account?.order_ref !== 'string' ||
+      typeof account?.flw_ref !== 'string'
+    ) {
+      this.logger.error(
+        'Flutterwave returned incomplete virtual-account details',
+      );
+
+      throw new InternalServerErrorException(
+        'Flutterwave did not return valid bank-transfer details',
+      );
+    }
+
+    const expiresAt = this.parseFlutterwaveExpiry(
+      account.expiry_date,
+    );
+
+    if (!expiresAt) {
+      throw new InternalServerErrorException(
+        'Flutterwave returned an invalid virtual-account expiry date',
+      );
+    }
+
+    return {
+      method: 'bank_transfer',
+      accountNumber: account.account_number,
+      bankName: account.bank_name,
+      note:
+        typeof account.note === 'string'
+          ? account.note
+          : undefined,
+      orderRef: account.order_ref,
+      flwReference: account.flw_ref,
+      expiresAt,
+    };
+  }
+
+  private parseFlutterwaveExpiry(
+    value: unknown,
+  ): string | null {
+    if (typeof value !== 'string' || !value.trim()) {
+      return null;
+    }
+
+    // Flutterwave commonly returns:
+    // 2026-06-10 18:48:49
+    //
+    // Interpret timezone-less timestamps as Nigeria time (UTC+1).
+    let normalized = value.trim();
+
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(normalized)) {
+      normalized =
+        normalized.replace(' ', 'T') + '+01:00';
+    }
+
+    const timestamp = new Date(normalized);
+
+    if (Number.isNaN(timestamp.getTime())) {
+      return null;
+    }
+
+    return timestamp.toISOString();
+  }
+
+  private async requestFlutterwave(
+    url: string,
+    options: RequestInit,
+  ): Promise<any> {
     let response: Response;
 
     try {
-      const paymentOption =
-        input.method === 'bank_transfer' ? 'banktransfer' : 'card';
-
-      response = await fetch(
-        'https://api.flutterwave.com/v3/payments',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${this.secretKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            tx_ref: input.reference,
-            amount: input.amountKobo / 100,
-            currency: 'NGN',
-            redirect_url: input.redirectUrl,
-            payment_options: paymentOption,
-            customer: {
-              email: input.email,
-            },
-            customizations: {
-              title: 'Chowlin Payment',
-              description: 'Payment for food delivery',
-            },
-          }),
-          signal: AbortSignal.timeout(15000),
-        },
-      );
+      response = await fetch(url, options);
     } catch (error) {
       this.logger.error(
-        `Flutterwave initialization request failed: ${
+        `Flutterwave request failed: ${
           error instanceof Error ? error.message : 'Unknown error'
         }`,
       );
@@ -111,26 +247,15 @@ export class FlutterwaveProvider implements IPaymentProvider {
 
     if (!response.ok || data?.status !== 'success') {
       this.logger.error(
-        `Flutterwave initialization rejected: HTTP ${response.status}`,
+        `Flutterwave request rejected: HTTP ${response.status}`,
       );
 
       throw new BadRequestException(
-        data?.message || 'Flutterwave payment initialization failed',
+        data?.message || 'Flutterwave request failed',
       );
     }
 
-    const checkoutUrl = data?.data?.link;
-
-    if (
-      typeof checkoutUrl !== 'string' ||
-      !checkoutUrl.startsWith('https://')
-    ) {
-      throw new InternalServerErrorException(
-        'Flutterwave returned an invalid checkout URL',
-      );
-    }
-
-    return { checkoutUrl };
+    return data;
   }
 
   async verifyPayment(
@@ -148,7 +273,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
 
     try {
       response = await fetch(
-        `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(providerReference)}/verify`,
+        `${this.baseUrl}/transactions/${encodeURIComponent(providerReference)}/verify`,
         {
           method: 'GET',
           headers: {
@@ -216,9 +341,8 @@ export class FlutterwaveProvider implements IPaymentProvider {
       };
     }
 
-    const amountKobo = Math.round(
-      Number(transaction.amount) * 100,
-    );
+    const amountNaira = Number(transaction.amount);
+    const amountKobo = Math.round(amountNaira * 100);
 
     if (
       !Number.isSafeInteger(amountKobo) ||

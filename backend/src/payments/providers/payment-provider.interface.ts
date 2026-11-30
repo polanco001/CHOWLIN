@@ -9,10 +9,25 @@ export interface CreatePaymentInput {
   method: PaymentMethod;
 }
 
-export interface PaymentSession {
+export interface CardPaymentSession {
+  method: 'card';
   checkoutUrl: string;
-  providerReference?: string;
 }
+
+export interface BankTransferPaymentSession {
+  method: 'bank_transfer';
+  accountNumber: string;
+  bankName: string;
+  accountName?: string;
+  note?: string;
+  orderRef: string;
+  flwReference: string;
+  expiresAt: string;
+}
+
+export type PaymentSession =
+  | CardPaymentSession
+  | BankTransferPaymentSession;
 
 export type VerifiedPayment =
   | {
