@@ -14,6 +14,15 @@ export class PaymentReconciliationService {
   private readonly initializedGracePeriodMs = 30_000;
   private isRunning = false;
 
+  // Exactly five payment methods are supported by Chowlin.
+  private readonly supportedMethods = [
+    'card',
+    'bank_transfer',
+    'ussd',
+    'internetbanking',
+    'opay',
+  ];
+
   constructor(
     private readonly supabase: SupabaseService,
     private readonly flutterwave: FlutterwaveProvider,
@@ -55,8 +64,6 @@ export class PaymentReconciliationService {
 
       const now = Date.now();
 
-      // Give payment initialization 30 seconds to finish before
-      // checking an attempt that is still marked initialized.
       const eligibleAttempts = attempts.filter((attempt) => {
         if (attempt.status === 'pending') {
           return true;
@@ -84,7 +91,6 @@ export class PaymentReconciliationService {
         `Checking ${eligibleAttempts.length} outstanding Flutterwave payment(s).`,
       );
 
-      // Process five payments at a time to avoid overwhelming Flutterwave.
       for (let i = 0; i < eligibleAttempts.length; i += 5) {
         const batch = eligibleAttempts.slice(i, i + 5);
 
@@ -126,8 +132,19 @@ export class PaymentReconciliationService {
         return;
       }
 
-      // Validate Flutterwave's response against the original attempt.
       const expectedAmount = Number(attempt.amount_kobo);
+
+      const validMethod = this.supportedMethods.includes(
+        verification.method,
+      );
+
+      // New attempts start as hosted_checkout. Flutterwave tells
+      // us the actual method only after independently verifying payment.
+      // Older attempts must still match their original method.
+      const methodMatches =
+        attempt.method === 'hosted_checkout'
+          ? validMethod
+          : verification.method === attempt.method;
 
       if (
         verification.reference !== attempt.reference ||
@@ -135,7 +152,7 @@ export class PaymentReconciliationService {
         !Number.isSafeInteger(verification.amountKobo) ||
         verification.amountKobo !== expectedAmount ||
         verification.currency !== 'NGN' ||
-        verification.method !== attempt.method
+        !methodMatches
       ) {
         this.logger.error(
           `Flutterwave verification details do not match payment attempt ${attempt.reference}.`,
@@ -143,9 +160,8 @@ export class PaymentReconciliationService {
         return;
       }
 
-      // An initialized attempt means the provider request may have
-      // timed out before Chowlin saved the payment session.
-      // Promote it only after Flutterwave independently confirms success.
+      // Promote an initialized attempt only after Flutterwave
+      // independently confirms that the transaction succeeded.
       if (attempt.status === 'initialized') {
         const { data: promotedAttempt, error: promotionError } =
           await this.supabase.admin
@@ -166,7 +182,6 @@ export class PaymentReconciliationService {
         }
 
         if (!promotedAttempt) {
-          // Another process may have handled the payment already.
           const { data: currentAttempt, error: lookupError } =
             await this.supabase.admin
               .from('payment_attempts')
@@ -191,8 +206,7 @@ export class PaymentReconciliationService {
         }
       }
 
-      // The database checks the saved amount, method, order ownership,
-      // order total and payment status before applying the payment.
+      // The database confirms the payment and saves the actual method.
       const { data, error } = await this.supabase.admin.rpc(
         'confirm_payment',
         {

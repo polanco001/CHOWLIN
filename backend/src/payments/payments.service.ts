@@ -1,4 +1,3 @@
-
 import {
   BadRequestException,
   ConflictException,
@@ -20,6 +19,7 @@ export class PaymentsService {
 
   private readonly webhookProvider = 'flutterwave';
   private readonly webhookRecoveryMinutes = 5;
+  private readonly checkoutMethod = 'hosted_checkout';
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -30,74 +30,38 @@ export class PaymentsService {
     session: PaymentSession,
     reference: string,
   ) {
-    if (session.method === 'card') {
-      return {
-        method: 'card' as const,
-        checkoutUrl: session.checkoutUrl,
-        reference,
-      };
+    if (
+      session.method !== 'hosted_checkout' ||
+      typeof session.checkoutUrl !== 'string' ||
+      !session.checkoutUrl.startsWith('https://')
+    ) {
+      throw new InternalServerErrorException(
+        'Flutterwave returned an invalid checkout session',
+      );
     }
 
     return {
-      method: 'bank_transfer' as const,
-      accountNumber: session.accountNumber,
-      bankName: session.bankName,
-      accountName: session.accountName,
-      note: session.note,
-      orderRef: session.orderRef,
-      flwReference: session.flwReference,
-      expiresAt: session.expiresAt,
+      method: 'hosted_checkout' as const,
+      checkoutUrl: session.checkoutUrl,
       reference,
     };
   }
 
   private formatExistingAttempt(attempt: any) {
-    if (attempt.method === 'card') {
-      if (
-        typeof attempt.checkout_url !== 'string' ||
-        !attempt.checkout_url.startsWith('https://')
-      ) {
-        return null;
-      }
-
-      return {
-        method: 'card' as const,
-        checkoutUrl: attempt.checkout_url,
-        reference: attempt.reference,
-      };
+    if (
+      typeof attempt.checkout_url !== 'string' ||
+      !attempt.checkout_url.startsWith('https://')
+    ) {
+      return null;
     }
 
-    if (attempt.method === 'bank_transfer') {
-      if (
-        typeof attempt.virtual_account_number !== 'string' ||
-        typeof attempt.virtual_account_bank_name !== 'string' ||
-        typeof attempt.virtual_account_order_ref !== 'string' ||
-        typeof attempt.virtual_account_flw_ref !== 'string' ||
-        typeof attempt.virtual_account_expires_at !== 'string'
-      ) {
-        return null;
-      }
-
-      return {
-        method: 'bank_transfer' as const,
-        accountNumber: attempt.virtual_account_number,
-        bankName: attempt.virtual_account_bank_name,
-        accountName: attempt.virtual_account_name ?? undefined,
-        note: attempt.virtual_account_note ?? undefined,
-        orderRef: attempt.virtual_account_order_ref,
-        flwReference: attempt.virtual_account_flw_ref,
-        expiresAt: attempt.virtual_account_expires_at,
-        reference: attempt.reference,
-      };
-    }
-
-    return null;
+    return {
+      method: 'hosted_checkout' as const,
+      checkoutUrl: attempt.checkout_url,
+      reference: attempt.reference,
+    };
   }
 
-  /**
-   * Finds the active Flutterwave attempt for an order.
-   * Protected by payment_attempts_one_active_flutterwave_order.
-   */
   private async findActiveOrderAttempt(orderId: string) {
     const { data, error } = await this.supabase.admin
       .from('payment_attempts')
@@ -120,11 +84,6 @@ export class PaymentsService {
     return data;
   }
 
-  /**
-   * Finds the active Flutterwave wallet top-up for a customer.
-   * Wallet top-ups have order_id = null.
-   * Protected by payment_attempts_one_active_flutterwave_wallet_topup.
-   */
   private async findActiveWalletTopUpAttempt(userId: string) {
     const { data, error } = await this.supabase.admin
       .from('payment_attempts')
@@ -148,9 +107,6 @@ export class PaymentsService {
     return data;
   }
 
-  /**
-   * Restores an existing order payment.
-   */
   private restoreActiveOrderAttempt(
     attempt: any,
     userId: string,
@@ -195,10 +151,6 @@ export class PaymentsService {
     );
   }
 
-  /**
-   * Restores an existing wallet top-up.
-   * Never creates another provider charge while one is active.
-   */
   private restoreActiveWalletTopUpAttempt(
     attempt: any,
     userId: string,
@@ -243,6 +195,12 @@ export class PaymentsService {
     userId: string,
     dto: InitializePaymentDto,
   ) {
+    if (dto.method !== this.checkoutMethod) {
+      throw new BadRequestException(
+        'Only Flutterwave hosted checkout is supported',
+      );
+    }
+
     const { data: user, error: userError } =
       await this.supabase.admin.auth.admin.getUserById(userId);
 
@@ -291,7 +249,6 @@ export class PaymentsService {
       throw new BadRequestException('Invalid payment amount');
     }
 
-    // Find an existing attempt using the persistent idempotency key.
     const findExistingAttempt = async () => {
       const { data, error } = await this.supabase.admin
         .from('payment_attempts')
@@ -319,8 +276,12 @@ export class PaymentsService {
     if (existing) {
       const sameRequest =
         existing.amount_kobo === amountKobo &&
-        existing.method === dto.method &&
-        existing.order_id === (dto.orderId ?? null);
+        existing.order_id === (dto.orderId ?? null) &&
+        (
+          existing.method === this.checkoutMethod ||
+          existing.method === 'card' ||
+          existing.method === 'bank_transfer'
+        );
 
       if (!sameRequest) {
         throw new BadRequestException(
@@ -342,7 +303,7 @@ export class PaymentsService {
 
       if (existing.status === 'initialized') {
         throw new ServiceUnavailableException(
-          'This payment attempt is still unresolved. Do not create another attempt yet.',
+          'This payment attempt is still unresolved. Do not start another attempt yet.',
         );
       }
 
@@ -357,7 +318,6 @@ export class PaymentsService {
       );
     }
 
-    // Check for an existing active attempt before inserting.
     if (dto.orderId) {
       const activeOrderAttempt = await this.findActiveOrderAttempt(
         dto.orderId,
@@ -394,7 +354,7 @@ export class PaymentsService {
           user_id: userId,
           order_id: dto.orderId ?? null,
           provider: dto.provider,
-          method: dto.method,
+          method: this.checkoutMethod,
           reference,
           amount_kobo: amountKobo,
           idempotency_key: dto.idempotencyKey,
@@ -405,13 +365,11 @@ export class PaymentsService {
 
     if (insertError || !attempt) {
       if (insertError?.code === '23505') {
-        // First check whether the same idempotency key won the race.
         const concurrentAttempt = await findExistingAttempt();
 
         if (concurrentAttempt) {
           const sameRequest =
             concurrentAttempt.amount_kobo === amountKobo &&
-            concurrentAttempt.method === dto.method &&
             concurrentAttempt.order_id === (dto.orderId ?? null);
 
           if (!sameRequest) {
@@ -434,7 +392,6 @@ export class PaymentsService {
           );
         }
 
-        // A different idempotency key may have created the active attempt.
         if (dto.orderId) {
           const activeOrderAttempt = await this.findActiveOrderAttempt(
             dto.orderId,
@@ -479,45 +436,25 @@ export class PaymentsService {
         amountKobo,
         email: user.user.email,
         redirectUrl: 'chowlin://payment-callback',
-        method: dto.method,
+        method: 'hosted_checkout',
       });
 
-      if (session.method !== dto.method) {
-        throw new InternalServerErrorException(
-          'Flutterwave returned an unexpected payment session',
-        );
-      }
-
       if (
-        session.method === 'card' &&
-        (
-          typeof session.checkoutUrl !== 'string' ||
-          !session.checkoutUrl.startsWith('https://')
-        )
+        session.method !== 'hosted_checkout' ||
+        typeof session.checkoutUrl !== 'string' ||
+        !session.checkoutUrl.startsWith('https://')
       ) {
         throw new InternalServerErrorException(
-          'Flutterwave returned an invalid checkout URL',
-        );
-      }
-
-      if (
-        session.method === 'bank_transfer' &&
-        (
-          !session.accountNumber ||
-          !session.bankName ||
-          !session.orderRef ||
-          !session.flwReference ||
-          !session.expiresAt
-        )
-      ) {
-        throw new InternalServerErrorException(
-          'Flutterwave returned incomplete bank-transfer details',
+          'Flutterwave returned an invalid hosted checkout session',
         );
       }
     } catch (error) {
-      // Only a definitive provider rejection marks the attempt failed.
-      // Network errors, timeouts and uncertain responses remain initialized.
-      if (error instanceof BadRequestException) {
+      // A provider timeout or network failure is uncertain.
+      // Keep the attempt initialized so reconciliation can resolve it.
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ConflictException
+      ) {
         const { error: updateError } =
           await this.supabase.admin
             .from('payment_attempts')
@@ -542,28 +479,11 @@ export class PaymentsService {
       throw error;
     }
 
-    // Save the correct session fields for the selected payment method.
-    const sessionUpdate =
-      session.method === 'card'
-        ? {
-            checkout_url: session.checkoutUrl,
-          }
-        : {
-            checkout_url: null,
-            virtual_account_number: session.accountNumber,
-            virtual_account_bank_name: session.bankName,
-            virtual_account_name: session.accountName ?? null,
-            virtual_account_note: session.note ?? null,
-            virtual_account_order_ref: session.orderRef,
-            virtual_account_flw_ref: session.flwReference,
-            virtual_account_expires_at: session.expiresAt,
-          };
-
     const { data: updatedAttempt, error: updateError } =
       await this.supabase.admin
         .from('payment_attempts')
         .update({
-          ...sessionUpdate,
+          checkout_url: session.checkoutUrl,
           status: 'pending',
           updated_at: new Date().toISOString(),
         })
@@ -587,10 +507,6 @@ export class PaymentsService {
     return this.formatSessionResponse(session, reference);
   }
 
-  /**
-   * Retrieves the actual database status of a payment.
-   * Only the authenticated payment owner can retrieve it.
-   */
   async getPaymentStatus(
     userId: string,
     reference: string,
@@ -656,14 +572,6 @@ export class PaymentsService {
     };
   }
 
-  /**
-   * Restores the customer's latest unresolved Flutterwave payment.
-   *
-   * When orderId is supplied, only that order's payment is returned.
-   * When orderId is omitted, only wallet top-ups are returned.
-   *
-   * This endpoint never creates a new payment attempt.
-   */
   async getCurrentPayment(
     userId: string,
     orderId?: string,
@@ -680,7 +588,6 @@ export class PaymentsService {
     if (orderId) {
       query = query.eq('order_id', orderId);
     } else {
-      // Wallet recovery must never return an order payment.
       query = query.is('order_id', null);
     }
 
@@ -746,8 +653,6 @@ export class PaymentsService {
         this.webhookRecoveryMinutes * 60 * 1000,
     );
 
-    // Atomically claim an unprocessed event.
-    // A new token replaces an absent or expired claim.
     const { data, error } = await this.supabase.admin
       .from('payment_webhook_events')
       .update({
@@ -850,9 +755,6 @@ export class PaymentsService {
     const eventStatus =
       payload?.data?.status ?? 'unknown';
 
-    // Include the transaction status in the event identity.
-    // Retries of the same status are deduplicated, while a later
-    // successful notification for the same transaction is processed.
     const eventId =
       rawEventId !== undefined && rawEventId !== null
         ? `${String(rawEventId)}:${String(eventStatus)}`
@@ -866,7 +768,6 @@ export class PaymentsService {
       return { status: 'ignored' };
     }
 
-    // Store the event. The unique constraint prevents duplicate rows.
     const { error: insertError } =
       await this.supabase.admin
         .from('payment_webhook_events')
@@ -912,8 +813,6 @@ export class PaymentsService {
         return { status: 'already_processed' };
       }
 
-      // Another handler owns this event.
-      // Return 503 so the provider can retry if necessary.
       throw new ServiceUnavailableException(
         'Webhook event is currently being processed',
       );
@@ -962,7 +861,6 @@ export class PaymentsService {
           return { status: 'rejected' };
         }
 
-        // Confirm using the independently verified payment method.
         const { data, error } =
           await this.supabase.admin.rpc(
             'confirm_payment',
@@ -1006,7 +904,6 @@ export class PaymentsService {
         );
       }
 
-      // Non-success events are recorded as processed.
       await this.completeWebhookEvent(
         eventId,
         processingToken,

@@ -1,4 +1,3 @@
-
 import {
   IsEnum,
   IsInt,
@@ -12,8 +11,7 @@ export enum PaymentProvider {
 }
 
 export enum PaymentMethod {
-  CARD = 'card',
-  BANK_TRANSFER = 'bank_transfer',
+  HOSTED_CHECKOUT = 'hosted_checkout',
 }
 
 export class InitializePaymentDto {

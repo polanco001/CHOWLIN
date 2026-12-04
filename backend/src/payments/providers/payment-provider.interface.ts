@@ -1,33 +1,28 @@
+export type PaymentMethod =
+  | 'card'
+  | 'bank_transfer'
+  | 'ussd'
+  | 'internetbanking'
+  | 'opay';
 
-export type PaymentMethod = 'card' | 'bank_transfer';
+export type PaymentAttemptMethod =
+  | PaymentMethod
+  | 'hosted_checkout';
 
 export interface CreatePaymentInput {
   reference: string;
   amountKobo: number;
   email: string;
   redirectUrl: string;
-  method: PaymentMethod;
+  method: 'hosted_checkout';
 }
 
-export interface CardPaymentSession {
-  method: 'card';
+export interface HostedCheckoutPaymentSession {
+  method: 'hosted_checkout';
   checkoutUrl: string;
 }
 
-export interface BankTransferPaymentSession {
-  method: 'bank_transfer';
-  accountNumber: string;
-  bankName: string;
-  accountName?: string;
-  note?: string;
-  orderRef: string;
-  flwReference: string;
-  expiresAt: string;
-}
-
-export type PaymentSession =
-  | CardPaymentSession
-  | BankTransferPaymentSession;
+export type PaymentSession = HostedCheckoutPaymentSession;
 
 export type VerifiedPayment =
   | {
