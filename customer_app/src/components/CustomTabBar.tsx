@@ -1,12 +1,12 @@
 import { useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { useRouter, type Href } from "expo-router";
 import {
-    Platform,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -46,7 +46,15 @@ export function CustomTabBar({ state }: any) {
       activeIcon: "ellipsis-horizontal-circle",
       inactiveIcon: "ellipsis-horizontal-circle-outline",
     },
-  ];
+  ] as const;
+
+  const tabRoutes: Record<(typeof tabs)[number]["name"], Href> = {
+    index: "/(tabs)",
+    explore: "/(tabs)/explore",
+    cart: "/cart",
+    orders: "/(tabs)/orders",
+    more: "/(tabs)/more",
+  };
 
   return (
     <View
@@ -64,14 +72,7 @@ export function CustomTabBar({ state }: any) {
 
           const onPress = () => {
             if (!isFocused) {
-              // Handle cart navigation separately since it's outside (tabs)
-              if (tab.name === "cart") {
-                router.navigate("/cart");
-              } else {
-                const routeName =
-                  tab.name === "index" ? "/(tabs)" : `/(tabs)/${tab.name}`;
-                router.navigate(routeName);
-              }
+              router.navigate(tabRoutes[tab.name]);
             }
           };
 

@@ -6,20 +6,20 @@ import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
-    Dimensions,
-    Image,
-    Modal,
-    NativeScrollEvent,
-    NativeSyntheticEvent,
-    Pressable,
-    RefreshControl,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  Dimensions,
+  Image,
+  Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -34,6 +34,7 @@ const CAT_SIZE = 68;
 const RAIL_CARD_W = 160;
 
 type Category = { name: string; image: string };
+
 const CATEGORIES: Category[] = [
   {
     name: "Rice",
@@ -72,15 +73,19 @@ const CATEGORIES: Category[] = [
 function resolveUrl(url?: string): string {
   if (!url) return "";
   if (url.startsWith("http://") || url.startsWith("https://")) return url;
+
   const base = API_BASE_URL.replace(/\/+$/, "");
   const path = url.startsWith("/") ? url : `/${url}`;
+
   return `${base}${path}`;
 }
 
 function greeting(): string {
   const hour = new Date().getHours();
+
   if (hour < 12) return "Morning";
   if (hour < 17) return "Afternoon";
+
   return "Evening";
 }
 
@@ -92,11 +97,12 @@ export default function HomeScreen() {
 
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [ads, setAds] = useState<Ad[]>([]);
+  const [zones, setZones] = useState<Zone[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [zone, setZone] = useState(user?.lastZone?.trim() || DEFAULT_ZONE);
+  const [zone, setZone] = useState(DEFAULT_ZONE);
   const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
 
@@ -105,13 +111,17 @@ export default function HomeScreen() {
 
   const load = useCallback(async () => {
     setError("");
+
     try {
       const vendorsRes = await api.getVendors();
+
       if (vendorsRes.success && vendorsRes.data) {
         const received = vendorsRes.data.vendors ?? [];
+
         const publicVendors = received.filter(
           (vendor) => vendor.isVerified !== false,
         );
+
         setVendors(publicVendors);
       } else {
         setVendors([]);
@@ -125,8 +135,11 @@ export default function HomeScreen() {
     api
       .getAds()
       .then((adsRes) => {
-        if (adsRes.success && adsRes.data) setAds(adsRes.data.ads ?? []);
-        else setAds([]);
+        if (adsRes.success && adsRes.data) {
+          setAds(adsRes.data.ads ?? []);
+        } else {
+          setAds([]);
+        }
       })
       .catch(() => setAds([]));
   }, []);
@@ -134,22 +147,65 @@ export default function HomeScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
+
       (async () => {
         setLoading(true);
+
         try {
-          const stored = await AsyncStorage.getItem(ZONE_STORAGE_KEY);
-          if (active && stored?.trim()) setZone(stored);
-          else if (active && user?.lastZone?.trim()) setZone(user.lastZone);
-          if (active) await load();
+          const [stored, zonesRes] = await Promise.all([
+            AsyncStorage.getItem(ZONE_STORAGE_KEY),
+            api.getZones(),
+          ]);
+
+          if (!active) return;
+
+          const availableZones =
+            zonesRes.success && zonesRes.data
+              ? (zonesRes.data.zones ?? [])
+              : [];
+
+          setZones(availableZones);
+
+          const savedZone = stored?.trim();
+
+          const profileZone = user?.lastZone?.trim();
+
+          const selectedZone =
+            availableZones.find(
+              (item) =>
+                item.name.trim().toLowerCase() === savedZone?.toLowerCase(),
+            ) ??
+            availableZones.find(
+              (item) =>
+                item.id === savedZone ||
+                item.id === profileZone ||
+                item.name.trim().toLowerCase() === profileZone?.toLowerCase(),
+            ) ??
+            availableZones.find(
+              (item) =>
+                item.name.trim().toLowerCase() === DEFAULT_ZONE.toLowerCase(),
+            );
+
+          if (selectedZone) {
+            setZone(selectedZone.name);
+          } else if (savedZone && !zonesRes.success) {
+            setZone(savedZone);
+          } else {
+            setZone(DEFAULT_ZONE);
+          }
+
+          await load();
         } catch (err) {
-          if (active)
+          if (active) {
             setError(
               err instanceof Error ? err.message : "Could not load vendors",
             );
+          }
         } finally {
           if (active) setLoading(false);
         }
       })();
+
       return () => {
         active = false;
       };
@@ -158,6 +214,7 @@ export default function HomeScreen() {
 
   const onRefresh = async () => {
     setRefreshing(true);
+
     try {
       await load();
     } finally {
@@ -167,14 +224,18 @@ export default function HomeScreen() {
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+
     if (!q) return vendors;
+
     return vendors.filter((vendor) => {
       const name = vendor.name?.toLowerCase() ?? "";
       const vendorZone = vendor.zone?.toLowerCase() ?? "";
       const description = vendor.description?.toLowerCase() ?? "";
+
       const tagsMatch = (vendor.tags ?? []).some((tag) =>
         String(tag).toLowerCase().includes(q),
       );
+
       return (
         name.includes(q) ||
         vendorZone.includes(q) ||
@@ -186,7 +247,9 @@ export default function HomeScreen() {
 
   const recommended = useMemo(() => {
     const normalizedCustomerZone = zone.trim().toLowerCase();
+
     if (!normalizedCustomerZone) return [];
+
     return vendors
       .filter(
         (vendor) =>
@@ -197,25 +260,35 @@ export default function HomeScreen() {
       .sort((a, b) => {
         const popularDifference =
           Number(Boolean(b.isPopular)) - Number(Boolean(a.isPopular));
+
         if (popularDifference !== 0) return popularDifference;
+
         const ratingA = Number(a.rating ?? 0);
         const ratingB = Number(b.rating ?? 0);
         const ratingDifference = ratingB - ratingA;
+
         if (ratingDifference !== 0) return ratingDifference;
+
         return Number(Boolean(b.isOpen)) - Number(Boolean(a.isOpen));
       })
       .slice(0, 8);
   }, [vendors, zone]);
 
-  const handleZonePicked = async (newZone: string) => {
-    setZone(newZone);
+  const handleZonePicked = async (selectedZone: Zone) => {
+    setZone(selectedZone.name);
     setZonePickerOpen(false);
+
     try {
-      await AsyncStorage.setItem(ZONE_STORAGE_KEY, newZone);
+      await AsyncStorage.setItem(ZONE_STORAGE_KEY, selectedZone.name);
     } catch {}
+
     if (token) {
       try {
-        const res = await api.updateProfile({ lastZone: newZone }, token);
+        const res = await api.updateProfile(
+          { default_zone_id: selectedZone.id },
+          token,
+        );
+
         if (res.success && res.data?.user) {
           updateUser({
             ...res.data.user,
@@ -237,12 +310,12 @@ export default function HomeScreen() {
             <Text style={styles.greeting}>
               {greeting()}, {firstName}
             </Text>
+
             <Text style={styles.headerPrompt}>
               Hungry? Let's find something good.
             </Text>
           </View>
 
-          {/* NEW: Orders Icon */}
           <Pressable
             onPress={() => router.navigate("/orders")}
             style={styles.headerIconBtn}
@@ -253,7 +326,7 @@ export default function HomeScreen() {
 
           <Pressable
             style={styles.avatarBtn}
-            onPress={() => router.navigate("/profile")}
+            onPress={() => router.navigate("/(tabs)/more")}
             hitSlop={6}
           >
             {user?.avatar ? (
@@ -275,17 +348,21 @@ export default function HomeScreen() {
           <View style={styles.locationPin}>
             <Ionicons name="location" size={14} color={theme.primary} />
           </View>
+
           <View style={{ flex: 1 }}>
             <Text style={styles.locationLabel}>DELIVERING TO</Text>
+
             <Text style={styles.locationValue} numberOfLines={1}>
               {zone}
             </Text>
           </View>
+
           <Ionicons name="chevron-down" size={16} color={theme.textGray} />
         </Pressable>
 
         <View style={styles.searchBar}>
           <Ionicons name="search" size={18} color={theme.textLight} />
+
           <TextInput
             style={styles.searchInput}
             placeholder="Search restaurants"
@@ -295,6 +372,7 @@ export default function HomeScreen() {
             returnKeyType="search"
             autoCorrect={false}
           />
+
           {searchQuery ? (
             <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
               <Ionicons name="close-circle" size={18} color={theme.textLight} />
@@ -340,6 +418,7 @@ export default function HomeScreen() {
                       style={styles.catImage}
                     />
                   </View>
+
                   <Text style={styles.catLabel} numberOfLines={1}>
                     {category.name}
                   </Text>
@@ -354,6 +433,7 @@ export default function HomeScreen() {
             <View style={styles.sectionHead}>
               <Text style={styles.sectionLabel}>FEATURED</Text>
             </View>
+
             <Banner
               ads={ads}
               theme={theme}
@@ -367,6 +447,7 @@ export default function HomeScreen() {
           <View style={styles.block}>
             <View style={styles.sectionHead}>
               <Text style={styles.sectionLabel}>POPULAR NEAR YOU</Text>
+
               <Pressable
                 onPress={() => router.navigate("/explore")}
                 hitSlop={6}
@@ -374,6 +455,7 @@ export default function HomeScreen() {
                 <Text style={styles.sectionAction}>See all</Text>
               </Pressable>
             </View>
+
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -381,6 +463,7 @@ export default function HomeScreen() {
             >
               {recommended.map((vendor) => {
                 const imageUrl = vendor.image ? resolveUrl(vendor.image) : "";
+
                 return (
                   <Pressable
                     key={vendor._id}
@@ -408,25 +491,33 @@ export default function HomeScreen() {
                           />
                         </View>
                       )}
+
                       {!vendor.isOpen && (
                         <View style={styles.railClosedBadge}>
                           <Text style={styles.railClosedText}>CLOSED</Text>
                         </View>
                       )}
                     </View>
+
                     <Text style={styles.railName} numberOfLines={1}>
                       {vendor.name}
                     </Text>
+
                     <View style={styles.railMeta}>
                       <Ionicons name="star" size={10} color="#F5A623" />
+
                       <Text style={styles.railMetaStrong}>
                         {Number(vendor.rating ?? 0).toFixed(1)}
                       </Text>
+
                       <Text style={styles.railMetaDot}>·</Text>
+
                       <Text style={styles.railMetaText}>
                         {vendor.time ?? "--"} min
                       </Text>
+
                       <Text style={styles.railMetaDot}>·</Text>
+
                       <Text style={styles.railMetaText} numberOfLines={1}>
                         {vendor.zone}
                       </Text>
@@ -443,6 +534,7 @@ export default function HomeScreen() {
             <Text style={styles.sectionLabel}>
               {searchQuery ? "RESULTS" : "ALL RESTAURANTS"}
             </Text>
+
             {filtered.length > 0 ? (
               <Text style={styles.sectionMeta}>{filtered.length}</Text>
             ) : null}
@@ -455,7 +547,9 @@ export default function HomeScreen() {
           ) : error ? (
             <Pressable style={styles.emptyBox} onPress={onRefresh}>
               <Text style={styles.emptyTitle}>Could not load</Text>
+
               <Text style={styles.emptyText}>{error}</Text>
+
               <Text style={styles.emptyAction}>Tap to retry</Text>
             </Pressable>
           ) : filtered.length === 0 ? (
@@ -465,6 +559,7 @@ export default function HomeScreen() {
                   ? `No results for "${searchQuery}"`
                   : "No verified vendors yet"}
               </Text>
+
               <Text style={styles.emptyText}>
                 {searchQuery
                   ? "Try another restaurant name, zone, tag, or description."
@@ -475,6 +570,7 @@ export default function HomeScreen() {
             <View style={styles.listWrap}>
               {filtered.map((vendor, index) => {
                 const imageUrl = vendor.image ? resolveUrl(vendor.image) : "";
+
                 return (
                   <Pressable
                     key={vendor._id}
@@ -505,43 +601,54 @@ export default function HomeScreen() {
                           />
                         </View>
                       )}
+
                       {!vendor.isOpen && (
                         <View style={styles.closedOverlay}>
                           <Text style={styles.closedText}>CLOSED</Text>
                         </View>
                       )}
                     </View>
+
                     <View style={styles.rowBody}>
                       <View style={styles.rowNameLine}>
                         <Text style={styles.rowName} numberOfLines={1}>
                           {vendor.name}
                         </Text>
+
                         <Ionicons
                           name="checkmark-circle"
                           size={15}
                           color={theme.primary}
                         />
                       </View>
+
                       <View style={styles.rowMeta}>
                         <Ionicons name="star" size={11} color="#F5A623" />
+
                         <Text style={styles.rowMetaStrong}>
                           {Number(vendor.rating ?? 0).toFixed(1)}
                         </Text>
+
                         <Text style={styles.rowMetaDot}>·</Text>
+
                         <Text style={styles.rowMetaText}>
                           {vendor.time ?? "--"} min
                         </Text>
+
                         <Text style={styles.rowMetaDot}>·</Text>
+
                         <Text style={styles.rowMetaText} numberOfLines={1}>
                           {vendor.zone}
                         </Text>
                       </View>
+
                       <Text style={styles.rowTags} numberOfLines={1}>
                         {vendor.tags?.length
                           ? vendor.tags.slice(0, 3).join(" · ")
                           : vendor.description || "Local kitchen"}
                       </Text>
                     </View>
+
                     <Ionicons
                       name="chevron-forward"
                       size={16}
@@ -564,6 +671,7 @@ export default function HomeScreen() {
       <ZonePickerModal
         visible={zonePickerOpen}
         currentZone={zone}
+        zones={zones}
         onClose={() => setZonePickerOpen(false)}
         onPick={handleZonePicked}
       />
@@ -574,36 +682,18 @@ export default function HomeScreen() {
 function ZonePickerModal({
   visible,
   currentZone,
+  zones,
   onClose,
   onPick,
 }: {
   visible: boolean;
   currentZone: string;
+  zones: Zone[];
   onClose: () => void;
-  onPick: (zone: string) => void;
+  onPick: (zone: Zone) => void;
 }) {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (!visible) return;
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await api.getZones();
-        if (!cancelled && res.success && res.data)
-          setZones(res.data.zones ?? []);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [visible]);
 
   return (
     <Modal
@@ -621,16 +711,21 @@ function ZonePickerModal({
           >
             <Ionicons name="close" size={22} color={theme.textDark} />
           </Pressable>
+
           <Text style={styles.zoneSheetTitle}>Delivering to</Text>
+
           <View style={{ width: 40 }} />
         </View>
+
         <ScrollView
           contentContainerStyle={styles.zoneSheetBody}
           showsVerticalScrollIndicator={false}
         >
-          {loading ? (
+          {zones.length === 0 ? (
             <View style={styles.zoneSheetCenter}>
-              <ChowlinCartLoader size="compact" background="transparent" />
+              <Text style={styles.zoneSheetEmptyText}>
+                No delivery zones are currently available.
+              </Text>
             </View>
           ) : (
             <View style={styles.zoneListCard}>
@@ -638,12 +733,14 @@ function ZonePickerModal({
                 const active =
                   zoneItem.name.trim().toLowerCase() ===
                   currentZone.trim().toLowerCase();
+
                 const isLast = index === zones.length - 1;
+
                 return (
                   <Pressable
-                    key={zoneItem.name}
+                    key={zoneItem.id}
                     style={[styles.zoneRow, !isLast && styles.zoneRowBorder]}
-                    onPress={() => onPick(zoneItem.name)}
+                    onPress={() => onPick(zoneItem)}
                     hitSlop={4}
                   >
                     <View
@@ -658,6 +755,7 @@ function ZonePickerModal({
                         color={active ? "#FFFFFF" : theme.primary}
                       />
                     </View>
+
                     <Text
                       style={[
                         styles.zoneRowLabel,
@@ -666,6 +764,7 @@ function ZonePickerModal({
                     >
                       {zoneItem.name}
                     </Text>
+
                     {active ? (
                       <Ionicons
                         name="checkmark-circle"
@@ -678,6 +777,7 @@ function ZonePickerModal({
               })}
             </View>
           )}
+
           <View style={{ height: 40 }} />
         </ScrollView>
       </View>
@@ -700,6 +800,7 @@ function Banner({
 
   const onMomentumEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const nextIndex = Math.round(event.nativeEvent.contentOffset.x / SNAP);
+
     setIndex(Math.max(0, Math.min(nextIndex, ads.length - 1)));
   };
 
@@ -716,6 +817,7 @@ function Banner({
       >
         {ads.map((item) => {
           const imageUrl = item.image_url ? resolveUrl(item.image_url) : "";
+
           return (
             <Pressable
               key={item.id}
@@ -736,8 +838,10 @@ function Banner({
                   ]}
                 />
               )}
+
               <View style={styles.bannerGradient} />
               <View style={styles.bannerGradientBottom} />
+
               <View style={styles.bannerText}>
                 <View style={styles.bannerKickerPill}>
                   <Text style={styles.bannerKicker}>
@@ -748,9 +852,11 @@ function Banner({
                         : "OFFER"}
                   </Text>
                 </View>
+
                 <Text style={styles.bannerTitle} numberOfLines={2}>
                   {item.title}
                 </Text>
+
                 {item.subtitle ? (
                   <Text style={styles.bannerSubtitle} numberOfLines={2}>
                     {item.subtitle}
@@ -761,6 +867,7 @@ function Banner({
           );
         })}
       </ScrollView>
+
       {ads.length > 1 && (
         <View style={styles.dotsRow}>
           {ads.map((_, itemIndex) => (
@@ -779,11 +886,13 @@ function createStyles(t: Theme) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: t.background },
     scroll: { flex: 1 },
+
     header: {
       paddingHorizontal: H_PAD,
       paddingBottom: 12,
       backgroundColor: t.background,
     },
+
     headerTopRow: {
       flexDirection: "row",
       alignItems: "flex-start",
@@ -791,7 +900,6 @@ function createStyles(t: Theme) {
       marginBottom: 18,
     },
 
-    // Added this new style for the receipt icon
     headerIconBtn: {
       width: 44,
       height: 44,
@@ -807,6 +915,7 @@ function createStyles(t: Theme) {
       color: t.textGray,
       fontFamily: "Inter_600SemiBold",
     },
+
     headerPrompt: {
       fontSize: 22,
       color: t.textDark,
@@ -815,6 +924,7 @@ function createStyles(t: Theme) {
       marginTop: 4,
       fontFamily: "Outfit_700Bold",
     },
+
     avatarBtn: {
       width: 44,
       height: 44,
@@ -826,12 +936,15 @@ function createStyles(t: Theme) {
       borderWidth: 2,
       borderColor: t.primary + "30",
     },
+
     avatarImg: { width: "100%", height: "100%" },
+
     avatarInitial: {
       color: "#FFFFFF",
       fontSize: 15,
       fontFamily: "Outfit_700Bold",
     },
+
     locationChip: {
       flexDirection: "row",
       alignItems: "center",
@@ -844,6 +957,7 @@ function createStyles(t: Theme) {
       borderColor: t.border,
       marginBottom: 12,
     },
+
     locationPin: {
       width: 30,
       height: 30,
@@ -852,18 +966,21 @@ function createStyles(t: Theme) {
       justifyContent: "center",
       alignItems: "center",
     },
+
     locationLabel: {
       fontSize: 9,
       letterSpacing: 1.4,
       color: t.textGray,
       fontFamily: "Inter_700Bold",
     },
+
     locationValue: {
       fontSize: 14,
       color: t.textDark,
       marginTop: 2,
       fontFamily: "Outfit_700Bold",
     },
+
     searchBar: {
       flexDirection: "row",
       alignItems: "center",
@@ -880,6 +997,7 @@ function createStyles(t: Theme) {
       shadowRadius: 10,
       elevation: 2,
     },
+
     searchInput: {
       flex: 1,
       fontSize: 14,
@@ -887,7 +1005,9 @@ function createStyles(t: Theme) {
       padding: 0,
       fontFamily: "Inter_400Regular",
     },
+
     block: { marginTop: 24 },
+
     sectionHead: {
       flexDirection: "row",
       alignItems: "center",
@@ -895,24 +1015,30 @@ function createStyles(t: Theme) {
       paddingHorizontal: H_PAD,
       marginBottom: 12,
     },
+
     sectionLabel: {
       fontSize: 10,
       letterSpacing: 1.4,
       color: t.textGray,
       fontFamily: "Inter_700Bold",
     },
+
     sectionAction: {
       fontSize: 12,
       color: t.primary,
       fontFamily: "Inter_700Bold",
     },
+
     sectionMeta: {
       fontSize: 11,
       color: t.textLight,
       fontFamily: "Inter_500Medium",
     },
+
     catRow: { paddingHorizontal: H_PAD, gap: 14 },
+
     catItem: { alignItems: "center", width: CAT_SIZE },
+
     catCircle: {
       width: CAT_SIZE,
       height: CAT_SIZE,
@@ -922,13 +1048,16 @@ function createStyles(t: Theme) {
       borderWidth: 2,
       borderColor: t.card,
     },
+
     catImage: { width: "100%", height: "100%" },
+
     catLabel: {
       marginTop: 9,
       fontSize: 11,
       color: t.textDark,
       fontFamily: "Inter_600SemiBold",
     },
+
     banner: {
       width: BANNER_W,
       height: 180,
@@ -937,11 +1066,14 @@ function createStyles(t: Theme) {
       position: "relative",
       backgroundColor: t.surfaceMuted,
     },
+
     bannerImage: { width: "100%", height: "100%" },
+
     bannerGradient: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       backgroundColor: "rgba(0,0,0,0.3)",
     },
+
     bannerGradientBottom: {
       position: "absolute",
       left: 0,
@@ -950,7 +1082,9 @@ function createStyles(t: Theme) {
       height: 100,
       backgroundColor: "rgba(0,0,0,0.7)",
     },
+
     bannerText: { position: "absolute", left: 18, right: 18, bottom: 18 },
+
     bannerKickerPill: {
       alignSelf: "flex-start",
       backgroundColor: "#F5C518",
@@ -959,12 +1093,14 @@ function createStyles(t: Theme) {
       borderRadius: 999,
       marginBottom: 8,
     },
+
     bannerKicker: {
       fontSize: 9,
       letterSpacing: 1.2,
       color: "#0F1A17",
       fontFamily: "Inter_700Bold",
     },
+
     bannerTitle: {
       fontSize: 20,
       color: "#FFFFFF",
@@ -972,6 +1108,7 @@ function createStyles(t: Theme) {
       lineHeight: 26,
       fontFamily: "Outfit_700Bold",
     },
+
     bannerSubtitle: {
       fontSize: 12,
       color: "rgba(255,255,255,0.85)",
@@ -979,16 +1116,27 @@ function createStyles(t: Theme) {
       marginTop: 4,
       fontFamily: "Inter_400Regular",
     },
+
     dotsRow: {
       flexDirection: "row",
       justifyContent: "center",
       gap: 6,
       marginTop: 12,
     },
-    dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: t.border },
+
+    dot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: t.border,
+    },
+
     dotActive: { backgroundColor: t.primary, width: 18 },
+
     railRow: { paddingHorizontal: H_PAD, gap: 12 },
+
     railCard: { width: RAIL_CARD_W },
+
     railImageWrap: {
       width: RAIL_CARD_W,
       height: 110,
@@ -998,7 +1146,9 @@ function createStyles(t: Theme) {
       marginBottom: 10,
       position: "relative",
     },
+
     railImage: { width: "100%", height: "100%" },
+
     railClosedBadge: {
       position: "absolute",
       left: 8,
@@ -1008,12 +1158,14 @@ function createStyles(t: Theme) {
       paddingHorizontal: 8,
       paddingVertical: 4,
     },
+
     railClosedText: {
       color: "#FFFFFF",
       fontSize: 8,
       letterSpacing: 0.6,
       fontFamily: "Inter_700Bold",
     },
+
     railName: {
       fontSize: 14,
       color: t.textDark,
@@ -1021,27 +1173,39 @@ function createStyles(t: Theme) {
       fontFamily: "Outfit_700Bold",
       marginBottom: 4,
     },
+
     railMeta: { flexDirection: "row", alignItems: "center", gap: 4 },
+
     railMetaStrong: {
       fontSize: 11,
       color: t.textDark,
       fontFamily: "Inter_700Bold",
     },
+
     railMetaText: {
       flexShrink: 1,
       fontSize: 11,
       color: t.textGray,
       fontFamily: "Inter_500Medium",
     },
-    railMetaDot: { fontSize: 11, color: t.textLight, marginHorizontal: 1 },
+
+    railMetaDot: {
+      fontSize: 11,
+      color: t.textLight,
+      marginHorizontal: 1,
+    },
+
     listWrap: { paddingHorizontal: H_PAD },
+
     row: {
       flexDirection: "row",
       alignItems: "center",
       gap: 14,
       paddingVertical: 14,
     },
+
     rowBorder: { borderBottomWidth: 1, borderBottomColor: t.hairline },
+
     rowThumbWrap: {
       width: 70,
       height: 70,
@@ -1050,26 +1214,32 @@ function createStyles(t: Theme) {
       backgroundColor: t.surfaceMuted,
       position: "relative",
     },
+
     rowThumb: { width: "100%", height: "100%" },
+
     closedOverlay: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       backgroundColor: "rgba(0,0,0,0.65)",
       justifyContent: "center",
       alignItems: "center",
     },
+
     closedText: {
       color: "#FFFFFF",
       fontSize: 9,
       letterSpacing: 0.8,
       fontFamily: "Inter_700Bold",
     },
+
     rowBody: { flex: 1, minWidth: 0 },
+
     rowNameLine: {
       flexDirection: "row",
       alignItems: "center",
       gap: 5,
       marginBottom: 5,
     },
+
     rowName: {
       flexShrink: 1,
       fontSize: 15,
@@ -1077,37 +1247,54 @@ function createStyles(t: Theme) {
       letterSpacing: -0.4,
       fontFamily: "Outfit_700Bold",
     },
+
     rowMeta: {
       flexDirection: "row",
       alignItems: "center",
       gap: 4,
       marginBottom: 5,
     },
+
     rowMetaStrong: {
       fontSize: 11,
       color: t.textDark,
       fontFamily: "Inter_700Bold",
     },
+
     rowMetaText: {
       flexShrink: 1,
       fontSize: 11,
       color: t.textGray,
       fontFamily: "Inter_500Medium",
     },
-    rowMetaDot: { fontSize: 11, color: t.textLight, marginHorizontal: 1 },
+
+    rowMetaDot: {
+      fontSize: 11,
+      color: t.textLight,
+      marginHorizontal: 1,
+    },
+
     rowTags: {
       fontSize: 11,
       color: t.textLight,
       fontFamily: "Inter_400Regular",
     },
-    imageFallback: { justifyContent: "center", alignItems: "center" },
+
+    imageFallback: {
+      justifyContent: "center",
+      alignItems: "center",
+    },
+
     center: { alignItems: "center", paddingVertical: 60 },
+
     emptyBox: { paddingHorizontal: H_PAD, paddingTop: 12 },
+
     emptyTitle: {
       fontSize: 16,
       color: t.textDark,
       fontFamily: "Outfit_700Bold",
     },
+
     emptyText: {
       fontSize: 13,
       color: t.textGray,
@@ -1116,13 +1303,16 @@ function createStyles(t: Theme) {
       fontFamily: "Inter_400Regular",
       maxWidth: 300,
     },
+
     emptyAction: {
       fontSize: 13,
       color: t.primary,
       marginTop: 12,
       fontFamily: "Inter_700Bold",
     },
+
     zoneSheet: { flex: 1, backgroundColor: t.background },
+
     zoneSheetHeader: {
       flexDirection: "row",
       alignItems: "center",
@@ -1133,6 +1323,7 @@ function createStyles(t: Theme) {
       borderBottomWidth: 1,
       borderBottomColor: t.hairline,
     },
+
     zoneSheetCloseBtn: {
       width: 40,
       height: 40,
@@ -1141,6 +1332,7 @@ function createStyles(t: Theme) {
       justifyContent: "center",
       alignItems: "center",
     },
+
     zoneSheetTitle: {
       flex: 1,
       textAlign: "center",
@@ -1148,28 +1340,17 @@ function createStyles(t: Theme) {
       color: t.textDark,
       fontFamily: "Outfit_700Bold",
     },
+
     zoneSheetBody: { padding: 20, paddingBottom: 40 },
+
     zoneSheetCenter: { alignItems: "center", paddingVertical: 40 },
+
     zoneSheetEmptyText: {
       fontSize: 13,
       color: t.textGray,
       fontFamily: "Inter_400Regular",
     },
-    zoneSheetError: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: "#FEF2F2",
-      borderRadius: 12,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-    },
-    zoneSheetErrorText: {
-      flex: 1,
-      fontSize: 13,
-      color: "#DC2626",
-      fontFamily: "Inter_500Medium",
-    },
+
     zoneListCard: {
       backgroundColor: t.card,
       borderRadius: 20,
@@ -1177,6 +1358,7 @@ function createStyles(t: Theme) {
       borderColor: t.border,
       overflow: "hidden",
     },
+
     zoneRow: {
       flexDirection: "row",
       alignItems: "center",
@@ -1184,7 +1366,9 @@ function createStyles(t: Theme) {
       paddingHorizontal: 14,
       paddingVertical: 15,
     },
+
     zoneRowBorder: { borderBottomWidth: 1, borderBottomColor: t.hairline },
+
     zoneRowIconWrap: {
       width: 34,
       height: 34,
@@ -1193,13 +1377,19 @@ function createStyles(t: Theme) {
       justifyContent: "center",
       alignItems: "center",
     },
+
     zoneRowIconWrapOn: { backgroundColor: t.primary },
+
     zoneRowLabel: {
       flex: 1,
       fontSize: 14,
       color: t.textDark,
       fontFamily: "Inter_600SemiBold",
     },
-    zoneRowLabelOn: { color: t.primary, fontFamily: "Inter_700Bold" },
+
+    zoneRowLabelOn: {
+      color: t.primary,
+      fontFamily: "Inter_700Bold",
+    },
   });
 }

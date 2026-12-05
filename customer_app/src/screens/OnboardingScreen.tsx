@@ -1,15 +1,16 @@
 import { useTheme } from "@/theme/ThemeContext";
+import type { ElementRef } from "react";
 import { useRef, useState } from "react";
 import {
-    Dimensions,
-    Image,
-    NativeScrollEvent,
-    NativeSyntheticEvent,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  Dimensions,
+  Image,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -59,7 +60,8 @@ const SLIDES: Slide[] = [
 export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
   const { theme } = useTheme();
   const [index, setIndex] = useState(0);
-  const scrollRef = useRef<ScrollView>(null);
+
+  const scrollRef = useRef<ElementRef<typeof ScrollView>>(null);
 
   const isLast = index === SLIDES.length - 1;
 
@@ -69,9 +71,11 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
   };
 
   const goNext = () => {
-    if (isLast) onDone();
-    else {
+    if (isLast) {
+      onDone();
+    } else {
       setIndex((i) => i + 1);
+
       scrollRef.current?.scrollTo({
         x: (index + 1) * SCREEN_W,
         animated: true,
@@ -81,7 +85,6 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
-      {/* TOP LOGO */}
       <View style={styles.topBar}>
         <Image
           source={require("@/assets/images/chowlin-icon.png")}
@@ -90,7 +93,6 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
         />
       </View>
 
-      {/* SLIDER */}
       <ScrollView
         ref={scrollRef}
         horizontal
@@ -103,7 +105,6 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
       >
         {SLIDES.map((slide) => (
           <View key={slide.id} style={[styles.slide, { width: SCREEN_W }]}>
-            {/* ILLUSTRATION */}
             <View style={styles.imageContainer}>
               <Image
                 source={{ uri: slide.image }}
@@ -112,11 +113,11 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
               />
             </View>
 
-            {/* TEXT CONTENT */}
             <View style={styles.content}>
               <Text style={[styles.title, { color: theme.textDark }]}>
                 {slide.title}
               </Text>
+
               <Text style={[styles.body, { color: theme.textGray }]}>
                 {slide.body}
               </Text>
@@ -125,9 +126,7 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
         ))}
       </ScrollView>
 
-      {/* FOOTER */}
       <View style={styles.footer}>
-        {/* DOTS */}
         <View style={styles.dotsRow}>
           {SLIDES.map((_, i) => (
             <View
@@ -143,7 +142,6 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
           ))}
         </View>
 
-        {/* BUTTON */}
         <Pressable
           style={[styles.button, { backgroundColor: CHOWLIN_GREEN }]}
           onPress={goNext}
@@ -153,7 +151,6 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
           </Text>
         </Pressable>
 
-        {/* SKIP LINK */}
         <Pressable onPress={onDone} hitSlop={12} style={styles.skipWrap}>
           <Text style={[styles.skipText, { color: theme.textGray }]}>Skip</Text>
         </Pressable>
@@ -229,7 +226,7 @@ const styles = StyleSheet.create({
   button: {
     width: "100%",
     height: 56,
-    borderRadius: 28, // Pill shape
+    borderRadius: 28,
     justifyContent: "center",
     alignItems: "center",
   },

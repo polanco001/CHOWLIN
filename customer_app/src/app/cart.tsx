@@ -1,505 +1,441 @@
 import { Ionicons } from "@expo/vector-icons";
-import * as Crypto from "expo-crypto";
 import { useRouter } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { useMemo } from "react";
+import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
-import { api, DropoffPoint } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 
 export default function CartScreen() {
   const { theme } = useTheme();
   const router = useRouter();
-  const { token } = useAuth();
   const styles = useMemo(() => createStyles(theme), [theme]);
 
-  const { cart, updateQuantity, cartTotal, clearCart } = useCart();
+  const { cart, updateQuantity, cartTotal } = useCart();
 
-  const [address, setAddress] = useState("");
-  const [phone, setPhone] = useState("");
-  const [note, setNote] = useState("");
-  const [loading, setLoading] = useState(false);
-
-  const [dropoffPoints, setDropoffPoints] = useState<DropoffPoint[]>([]);
-  const [selectedPoint, setSelectedPoint] = useState<DropoffPoint | null>(null);
-  const [showDropdown, setShowDropdown] = useState(false);
-  const [zonesLoading, setZonesLoading] = useState(true);
-
-  const [deliveryFeeKobo, setDeliveryFeeKobo] = useState<number | null>(null);
-  const [serviceFeeKobo, setServiceFeeKobo] = useState(0);
-  const [quoting, setQuoting] = useState(false);
-  const [quoteError, setQuoteError] = useState("");
-
-  // One key per cart screen. A double tap returns the same order.
-  const [idempotencyKey] = useState(() => Crypto.randomUUID());
-
-  useEffect(() => {
-    api.getDropoffPoints().then((res) => {
-      if (res.success) setDropoffPoints(res.data.dropoffPoints);
-      setZonesLoading(false);
-    });
-  }, []);
-
-  // Ask the backend for the fee when the drop-off point or cart changes.
-  useEffect(() => {
-    if (!selectedPoint || cart.length === 0 || !token) {
-      setDeliveryFeeKobo(null);
-      setServiceFeeKobo(0);
-      return;
-    }
-
-    let cancelled = false;
-    setQuoting(true);
-    setQuoteError("");
-
-    api.getQuote(token, cart[0].vendorId, selectedPoint.id).then((res) => {
-      if (cancelled) return;
-      if (res.success && res.data) {
-        setDeliveryFeeKobo(res.data.fee_kobo);
-        setServiceFeeKobo(res.data.service_fee_kobo ?? 0);
-      } else {
-        setQuoteError(res.message || "Delivery not available");
-        setDeliveryFeeKobo(null);
-        setServiceFeeKobo(0);
-      }
-      setQuoting(false);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedPoint, cart, token]);
-
-  const handleCheckout = async () => {
-    if (!address.trim()) return alert("Please enter your address details.");
-    if (phone.replace(/\D/g, "").length < 10)
-      return alert("Please enter a valid phone number.");
-    if (!token) return alert("You must be logged in to checkout.");
-    if (!selectedPoint) return alert("Please select a drop-off point.");
-    if (deliveryFeeKobo === null)
-      return alert("Delivery is not available for this route.");
-
-    setLoading(true);
-
-    const payload = {
-      vendorId: cart[0].vendorId,
-      items: cart.map((item) => ({
-        menuItemId: item.id,
-        quantity: item.quantity,
-      })),
-      dropOffPointId: selectedPoint.id,
-      deliveryAddress: address.trim(),
-      phone: phone.trim(),
-      deliveryNote: note.trim() || undefined,
-    };
-
-    const result = await api.checkout(token, payload, idempotencyKey);
-    setLoading(false);
-
-    if (result.success) {
-      clearCart();
-      router.replace(
-        `/order/${result.data.order_id || result.data.data.order_id}`,
-      );
-    } else {
-      alert(result.message || "Failed to place order.");
-    }
-  };
-
-  // For display only. The database works out the real total when the order is created.
-  const totalNaira =
-    cartTotal + ((deliveryFeeKobo ?? 0) + serviceFeeKobo) / 100;
+  const formatNaira = (amount: number) => `₦${amount.toLocaleString("en-NG")}`;
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.headerBtn}>
-          <Ionicons name="arrow-back" size={24} color={theme.textDark} />
+        <Pressable style={styles.backButton} onPress={() => router.back()}>
+          <Ionicons name="arrow-back" size={23} color={theme.textDark} />
         </Pressable>
-        <Text style={styles.headerTitle}>Your Cart</Text>
-        <View style={{ width: 40 }} />
+
+        <Text style={styles.headerTitle}>My Basket</Text>
+
+        <View style={styles.headerRight}>
+          <Text style={styles.itemCount}>{cart.length} items</Text>
+        </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollBody}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.vendorHeader}>
-          <Text style={styles.vendorLabel}>ORDERING FROM</Text>
-          <Text style={styles.vendorName}>{cart[0]?.vendor || "Vendor"}</Text>
+      {cart.length === 0 ? (
+        <View style={styles.emptyContainer}>
+          <View style={styles.emptyIcon}>
+            <Ionicons name="basket-outline" size={46} color={theme.primary} />
+          </View>
+          <Text style={styles.emptyTitle}>Your basket is empty</Text>
+          <Text style={styles.emptySubtitle}>
+            Add delicious meals from your favourite vendors.
+          </Text>
+          <Pressable style={styles.shopButton} onPress={() => router.back()}>
+            <Text style={styles.shopButtonText}>Explore food</Text>
+          </Pressable>
         </View>
+      ) : (
+        <>
+          <FlatList
+            data={cart}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            ListHeaderComponent={
+              <View style={styles.vendorCard}>
+                <View style={styles.vendorIcon}>
+                  <Ionicons
+                    name="restaurant-outline"
+                    size={22}
+                    color={theme.primary}
+                  />
+                </View>
+                <View style={styles.vendorInfo}>
+                  <Text style={styles.vendorCaption}>YOUR ORDER FROM</Text>
+                  <Text style={styles.vendorName}>
+                    {cart[0]?.vendor || "Chowlin Vendor"}
+                  </Text>
+                </View>
+                <Ionicons
+                  name="checkmark-circle"
+                  size={21}
+                  color={theme.primary}
+                />
+              </View>
+            }
+            renderItem={({ item }) => (
+              <View style={styles.itemCard}>
+                <View style={styles.foodIcon}>
+                  <Ionicons
+                    name="fast-food-outline"
+                    size={27}
+                    color={theme.primary}
+                  />
+                </View>
 
-        {cart.map((item) => (
-          <View key={item.id} style={styles.cartItem}>
-            <View style={styles.itemInfo}>
-              <Text style={styles.itemName}>{item.name}</Text>
-              <Text style={styles.itemPrice}>
-                ₦{item.price.toLocaleString()}
-              </Text>
-            </View>
-            <View style={styles.qtyRow}>
-              <Pressable
-                style={styles.qtyBtn}
-                onPress={() => updateQuantity(item.id, -1)}
-              >
-                <Ionicons name="remove" size={16} color={theme.primary} />
-              </Pressable>
-              <Text style={styles.qtyText}>{item.quantity}</Text>
-              <Pressable
-                style={styles.qtyBtn}
-                onPress={() => updateQuantity(item.id, 1)}
-              >
-                <Ionicons name="add" size={16} color={theme.primary} />
-              </Pressable>
-            </View>
-          </View>
-        ))}
+                <View style={styles.itemDetails}>
+                  <Text style={styles.itemName}>{item.name}</Text>
+                  <Text style={styles.itemPrice}>
+                    {formatNaira(item.price)}
+                  </Text>
 
-        <View style={styles.formSection}>
-          <Text style={styles.sectionTitle}>Delivery Details</Text>
+                  <View style={styles.quantityControls}>
+                    <Pressable
+                      style={styles.quantityButton}
+                      onPress={() => updateQuantity(item.id, -1)}
+                    >
+                      <Ionicons name="remove" size={17} color={theme.primary} />
+                    </Pressable>
 
-          <Text style={styles.label}>Select Drop-off Point *</Text>
-          {zonesLoading ? (
-            <ActivityIndicator />
-          ) : (
-            <Pressable
-              style={styles.dropdown}
-              onPress={() => setShowDropdown(true)}
-            >
-              <Text
-                style={
-                  selectedPoint
-                    ? styles.dropdownText
-                    : styles.dropdownPlaceholder
-                }
-              >
-                {selectedPoint ? selectedPoint.name : "Choose a location..."}
-              </Text>
-              <Ionicons name="chevron-down" size={20} color={theme.textGray} />
-            </Pressable>
-          )}
+                    <Text style={styles.quantityText}>{item.quantity}</Text>
 
-          <Text style={styles.label}>Block / Room / Landmark *</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. Block B, Room 12, beside the water tank"
-            value={address}
-            onChangeText={setAddress}
-          />
-
-          <Text style={styles.label}>Phone Number *</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. 08012345678"
-            value={phone}
-            onChangeText={setPhone}
-            keyboardType="phone-pad"
-            maxLength={15}
-          />
-
-          <Text style={styles.label}>Delivery Note (Optional)</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. Call me when you arrive"
-            value={note}
-            onChangeText={setNote}
-          />
-        </View>
-
-        <View style={styles.summary}>
-          <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Subtotal</Text>
-            <Text style={styles.summaryValue}>
-              ₦{cartTotal.toLocaleString()}
-            </Text>
-          </View>
-
-          <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Delivery Fee</Text>
-            {!selectedPoint ? (
-              <Text style={styles.summaryHint}>Choose a drop-off point</Text>
-            ) : quoting ? (
-              <ActivityIndicator size="small" />
-            ) : quoteError ? (
-              <Text style={styles.errorText}>{quoteError}</Text>
-            ) : (
-              <Text style={styles.summaryValue}>
-                ₦{((deliveryFeeKobo ?? 0) / 100).toLocaleString()}
-              </Text>
-            )}
-          </View>
-
-          {serviceFeeKobo > 0 && (
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Service Fee</Text>
-              <Text style={styles.summaryValue}>
-                ₦{(serviceFeeKobo / 100).toLocaleString()}
-              </Text>
-            </View>
-          )}
-
-          <View style={styles.divider} />
-
-          <View style={styles.summaryRow}>
-            <Text style={styles.totalLabel}>Total</Text>
-            {deliveryFeeKobo === null ? (
-              <Text style={styles.summaryHint}>Shown after you choose</Text>
-            ) : (
-              <Text style={styles.totalValue}>
-                ₦{totalNaira.toLocaleString()}
-              </Text>
-            )}
-          </View>
-        </View>
-      </ScrollView>
-
-      <View style={styles.footer}>
-        <Pressable
-          style={[
-            styles.checkoutBtn,
-            (loading || quoting || deliveryFeeKobo === null) &&
-              styles.checkoutBtnDisabled,
-          ]}
-          onPress={handleCheckout}
-          disabled={
-            loading || quoting || !!quoteError || deliveryFeeKobo === null
-          }
-        >
-          {loading ? (
-            <ActivityIndicator color="#FFF" />
-          ) : (
-            <Text style={styles.checkoutBtnText}>
-              {deliveryFeeKobo === null
-                ? "Choose a drop-off point"
-                : `Place Order • ₦${totalNaira.toLocaleString()}`}
-            </Text>
-          )}
-        </Pressable>
-      </View>
-
-      <Modal visible={showDropdown} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Select Drop-off Point</Text>
-            <FlatList
-              data={dropoffPoints}
-              keyExtractor={(item) => item.id}
-              renderItem={({ item }) => (
-                <Pressable
-                  style={styles.modalItem}
-                  onPress={() => {
-                    setSelectedPoint(item);
-                    setShowDropdown(false);
-                  }}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modalItemText}>{item.name}</Text>
-                    <Text style={styles.modalItemZone}>{item.zone_name}</Text>
+                    <Pressable
+                      style={styles.quantityButton}
+                      onPress={() => updateQuantity(item.id, 1)}
+                    >
+                      <Ionicons name="add" size={17} color={theme.primary} />
+                    </Pressable>
                   </View>
-                  {selectedPoint?.id === item.id && (
-                    <Ionicons
-                      name="checkmark"
-                      size={20}
-                      color={theme.primary}
-                    />
-                  )}
-                </Pressable>
-              )}
-            />
+                </View>
+
+                <View style={styles.itemRight}>
+                  <Text style={styles.lineTotal}>
+                    {formatNaira(item.price * item.quantity)}
+                  </Text>
+                </View>
+              </View>
+            )}
+            ListFooterComponent={
+              <View style={styles.summaryCard}>
+                <Text style={styles.summaryHeading}>Order summary</Text>
+
+                <View style={styles.summaryRow}>
+                  <Text style={styles.summaryLabel}>
+                    Subtotal (
+                    {cart.reduce((sum, item) => sum + item.quantity, 0)} items)
+                  </Text>
+                  <Text style={styles.summaryValue}>
+                    {formatNaira(cartTotal)}
+                  </Text>
+                </View>
+
+                <View style={styles.summaryRow}>
+                  <Text style={styles.summaryLabel}>Delivery fee</Text>
+                  <Text style={styles.deliveryPending}>
+                    Calculated at checkout
+                  </Text>
+                </View>
+
+                <View style={styles.summaryDivider} />
+
+                <View style={styles.summaryRow}>
+                  <Text style={styles.totalLabel}>Food subtotal</Text>
+                  <Text style={styles.totalValue}>
+                    {formatNaira(cartTotal)}
+                  </Text>
+                </View>
+              </View>
+            }
+          />
+
+          <View style={styles.footer}>
+            <View style={styles.footerPrice}>
+              <Text style={styles.footerCaption}>FOOD SUBTOTAL</Text>
+              <Text style={styles.footerTotal}>{formatNaira(cartTotal)}</Text>
+            </View>
+
             <Pressable
-              style={styles.modalClose}
-              onPress={() => setShowDropdown(false)}
+              style={styles.checkoutButton}
+              onPress={() => router.push("/checkout")}
             >
-              <Text style={styles.modalCloseText}>Cancel</Text>
+              <Text style={styles.checkoutButtonText}>
+                Continue to checkout
+              </Text>
+              <Ionicons name="arrow-forward" size={19} color="#FFFFFF" />
             </Pressable>
           </View>
-        </View>
-      </Modal>
+        </>
+      )}
     </SafeAreaView>
   );
 }
 
 function createStyles(t: Theme) {
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: t.background },
+    container: {
+      flex: 1,
+      backgroundColor: t.background,
+    },
     header: {
+      height: 60,
+      paddingHorizontal: 18,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      paddingHorizontal: 14,
-      height: 60,
+      borderBottomWidth: 1,
+      borderBottomColor: t.hairline,
     },
-    headerBtn: {
+    backButton: {
       width: 40,
       height: 40,
       justifyContent: "center",
-      alignItems: "center",
+      alignItems: "flex-start",
     },
-    headerTitle: { fontSize: 18, fontWeight: "800", color: t.textDark },
-    scrollBody: { paddingHorizontal: 20, paddingBottom: 40, flexGrow: 1 },
-    vendorHeader: { marginVertical: 20 },
-    vendorLabel: {
-      fontSize: 10,
-      fontWeight: "700",
-      color: t.textLight,
-      letterSpacing: 1.5,
-      marginBottom: 4,
+    headerTitle: {
+      fontSize: 19,
+      fontWeight: "800",
+      color: t.textDark,
     },
-    vendorName: { fontSize: 20, fontWeight: "800", color: t.textDark },
-    cartItem: {
+    headerRight: {
+      minWidth: 55,
+      alignItems: "flex-end",
+    },
+    itemCount: {
+      color: t.textGray,
+      fontSize: 12,
+      fontWeight: "600",
+    },
+    listContent: {
+      padding: 18,
+      paddingBottom: 30,
+    },
+    vendorCard: {
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
-      paddingVertical: 16,
-      borderBottomWidth: 1,
-      borderBottomColor: t.hairline,
+      backgroundColor: t.card,
+      borderRadius: 17,
+      padding: 15,
+      marginBottom: 16,
+      borderWidth: 1,
+      borderColor: t.border,
     },
-    itemInfo: { flex: 1, paddingRight: 16 },
-    itemName: {
-      fontSize: 16,
-      fontWeight: "600",
-      color: t.textDark,
+    vendorIcon: {
+      width: 44,
+      height: 44,
+      borderRadius: 13,
+      backgroundColor: t.primary + "12",
+      justifyContent: "center",
+      alignItems: "center",
+      marginRight: 12,
+    },
+    vendorInfo: {
+      flex: 1,
+    },
+    vendorCaption: {
+      fontSize: 9,
+      fontWeight: "800",
+      letterSpacing: 1,
+      color: t.textLight,
       marginBottom: 4,
     },
-    itemPrice: { fontSize: 14, fontWeight: "800", color: t.primary },
-    qtyRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-    qtyBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: 10,
+    vendorName: {
+      fontSize: 16,
+      fontWeight: "800",
+      color: t.textDark,
+    },
+    itemCard: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: t.card,
+      borderRadius: 17,
+      padding: 13,
+      marginBottom: 12,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    foodIcon: {
+      width: 55,
+      height: 55,
+      borderRadius: 14,
       backgroundColor: t.primary + "10",
       justifyContent: "center",
       alignItems: "center",
+      marginRight: 12,
     },
-    qtyText: {
-      fontSize: 16,
+    itemDetails: {
+      flex: 1,
+    },
+    itemName: {
+      fontSize: 14,
       fontWeight: "800",
       color: t.textDark,
-      minWidth: 16,
-      textAlign: "center",
+      marginBottom: 5,
     },
-    formSection: { marginTop: 10, marginBottom: 20 },
-    sectionTitle: {
-      fontSize: 18,
-      fontWeight: "800",
-      color: t.textDark,
-      marginBottom: 16,
-    },
-    label: {
+    itemPrice: {
       fontSize: 13,
-      fontWeight: "600",
-      color: t.textGray,
-      marginBottom: 8,
+      fontWeight: "700",
+      color: t.primary,
+      marginBottom: 10,
     },
-    input: {
-      backgroundColor: t.card,
-      borderRadius: 14,
-      paddingHorizontal: 16,
-      paddingVertical: 14,
-      fontSize: 15,
-      color: t.textDark,
-      borderWidth: 1,
-      borderColor: t.border,
-      marginBottom: 16,
-    },
-    dropdown: {
+    quantityControls: {
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
-      backgroundColor: t.card,
-      borderRadius: 14,
-      paddingHorizontal: 16,
-      paddingVertical: 16,
-      borderWidth: 1,
-      borderColor: t.border,
-      marginBottom: 16,
+      gap: 13,
     },
-    dropdownText: { fontSize: 15, color: t.textDark },
-    dropdownPlaceholder: { fontSize: 15, color: t.textLight },
-    summary: {
-      marginTop: 10,
-      padding: 20,
-      backgroundColor: t.surfaceMuted,
-      borderRadius: 16,
-    },
-    summaryRow: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: 12,
-    },
-    summaryLabel: { fontSize: 14, color: t.textGray },
-    summaryValue: { fontSize: 14, fontWeight: "600", color: t.textDark },
-    summaryHint: { fontSize: 12, color: t.textLight },
-    errorText: {
-      color: "#DC2626",
-      fontSize: 12,
-      flexShrink: 1,
-      textAlign: "right",
-      marginLeft: 12,
-    },
-    divider: { height: 1, backgroundColor: t.border, marginVertical: 12 },
-    totalLabel: { fontSize: 18, fontWeight: "800", color: t.textDark },
-    totalValue: { fontSize: 20, fontWeight: "800", color: t.primary },
-    footer: {
-      padding: 20,
-      paddingBottom: 20,
-      borderTopWidth: 1,
-      borderTopColor: t.hairline,
-      backgroundColor: t.background,
-    },
-    checkoutBtn: {
-      backgroundColor: t.primary,
-      height: 56,
-      borderRadius: 16,
+    quantityButton: {
+      width: 28,
+      height: 28,
+      borderRadius: 9,
+      backgroundColor: t.primary + "12",
       justifyContent: "center",
       alignItems: "center",
     },
-    checkoutBtnDisabled: { opacity: 0.5 },
-    checkoutBtnText: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
-    modalOverlay: {
-      flex: 1,
-      backgroundColor: "rgba(0,0,0,0.5)",
-      justifyContent: "flex-end",
+    quantityText: {
+      minWidth: 12,
+      textAlign: "center",
+      color: t.textDark,
+      fontSize: 14,
+      fontWeight: "800",
     },
-    modalContent: {
-      backgroundColor: t.background,
-      borderTopLeftRadius: 24,
-      borderTopRightRadius: 24,
-      padding: 20,
-      maxHeight: "70%",
+    itemRight: {
+      alignSelf: "flex-start",
+      paddingTop: 3,
+      marginLeft: 5,
     },
-    modalTitle: {
-      fontSize: 18,
+    lineTotal: {
+      fontSize: 13,
       fontWeight: "800",
       color: t.textDark,
-      marginBottom: 16,
-      textAlign: "center",
     },
-    modalItem: {
-      paddingVertical: 16,
-      borderBottomWidth: 1,
-      borderBottomColor: t.hairline,
+    summaryCard: {
+      backgroundColor: t.card,
+      borderRadius: 18,
+      padding: 18,
+      marginTop: 8,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    summaryHeading: {
+      fontSize: 16,
+      fontWeight: "800",
+      color: t.textDark,
+      marginBottom: 18,
+    },
+    summaryRow: {
       flexDirection: "row",
-      justifyContent: "space-between",
       alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 14,
+      gap: 12,
     },
-    modalItemText: { fontSize: 16, color: t.textDark },
-    modalItemZone: { fontSize: 12, color: t.textLight, marginTop: 2 },
-    modalClose: { marginTop: 20, paddingVertical: 16, alignItems: "center" },
-    modalCloseText: { fontSize: 16, color: "#DC2626", fontWeight: "700" },
+    summaryLabel: {
+      fontSize: 13,
+      color: t.textGray,
+      flex: 1,
+    },
+    summaryValue: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: t.textDark,
+    },
+    deliveryPending: {
+      fontSize: 11,
+      color: t.textLight,
+      textAlign: "right",
+    },
+    summaryDivider: {
+      height: 1,
+      backgroundColor: t.hairline,
+      marginVertical: 5,
+    },
+    totalLabel: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: t.textDark,
+    },
+    totalValue: {
+      fontSize: 17,
+      fontWeight: "900",
+      color: t.primary,
+    },
+    footer: {
+      flexDirection: "row",
+      alignItems: "center",
+      paddingHorizontal: 18,
+      paddingVertical: 14,
+      paddingBottom: 16,
+      backgroundColor: t.background,
+      borderTopWidth: 1,
+      borderTopColor: t.hairline,
+      gap: 14,
+    },
+    footerPrice: {
+      flex: 1,
+    },
+    footerCaption: {
+      fontSize: 9,
+      fontWeight: "800",
+      letterSpacing: 1,
+      color: t.textLight,
+      marginBottom: 4,
+    },
+    footerTotal: {
+      fontSize: 19,
+      fontWeight: "900",
+      color: t.textDark,
+    },
+    checkoutButton: {
+      flex: 1.5,
+      height: 54,
+      borderRadius: 15,
+      backgroundColor: t.primary,
+      flexDirection: "row",
+      justifyContent: "center",
+      alignItems: "center",
+      gap: 10,
+    },
+    checkoutButtonText: {
+      color: "#FFFFFF",
+      fontSize: 14,
+      fontWeight: "800",
+    },
+    emptyContainer: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 35,
+    },
+    emptyIcon: {
+      width: 90,
+      height: 90,
+      borderRadius: 28,
+      backgroundColor: t.primary + "12",
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 20,
+    },
+    emptyTitle: {
+      fontSize: 20,
+      fontWeight: "900",
+      color: t.textDark,
+      marginBottom: 8,
+    },
+    emptySubtitle: {
+      fontSize: 13,
+      color: t.textGray,
+      textAlign: "center",
+      lineHeight: 20,
+    },
+    shopButton: {
+      marginTop: 22,
+      backgroundColor: t.primary,
+      paddingHorizontal: 26,
+      paddingVertical: 14,
+      borderRadius: 14,
+    },
+    shopButtonText: {
+      color: "#FFFFFF",
+      fontSize: 14,
+      fontWeight: "800",
+    },
   });
 }

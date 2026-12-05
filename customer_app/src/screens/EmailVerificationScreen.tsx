@@ -1,15 +1,16 @@
 import { supabase } from "@/lib/supabase";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
+import type { ElementRef } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-    ActivityIndicator,
-    Image,
-    Pressable,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Image,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -32,15 +33,16 @@ export default function EmailVerificationScreen({
   const [resendIn, setResendIn] = useState(60);
   const [error, setError] = useState("");
 
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<ElementRef<typeof TextInput>>(null);
   const verifyLockRef = useRef(false);
 
-  // Countdown timer for Resend
   useEffect(() => {
     if (resendIn <= 0) return;
+
     const timer = setTimeout(() => {
       setResendIn((remaining) => Math.max(0, remaining - 1));
     }, 1000);
+
     return () => clearTimeout(timer);
   }, [resendIn]);
 
@@ -54,8 +56,7 @@ export default function EmailVerificationScreen({
     setError("");
 
     try {
-      // SECURE SUPABASE OTP VERIFICATION
-      const { data, error: verifyError } = await supabase.auth.verifyOtp({
+      const { error: verifyError } = await supabase.auth.verifyOtp({
         email: email.trim().toLowerCase(),
         token: submittedCode,
         type: "signup",
@@ -69,7 +70,6 @@ export default function EmailVerificationScreen({
         return;
       }
 
-      // Success! The user is now securely logged in.
       await onVerified();
     } catch (err: any) {
       setError(err.message || "Could not complete verification.");
@@ -83,6 +83,7 @@ export default function EmailVerificationScreen({
 
   async function handleResend() {
     if (resendIn > 0 || verifying) return;
+
     setError("");
     setResendIn(60);
 
@@ -91,6 +92,7 @@ export default function EmailVerificationScreen({
         type: "signup",
         email: email.trim().toLowerCase(),
       });
+
       if (resendError) setError(resendError.message);
     } catch {
       setError("Could not resend the code.");
@@ -111,6 +113,7 @@ export default function EmailVerificationScreen({
         >
           <Ionicons name="arrow-back" size={20} color={theme.textDark} />
         </Pressable>
+
         <Text style={styles.headerTitle}>Verify email</Text>
         <View style={{ width: 40 }} />
       </View>
@@ -153,6 +156,7 @@ export default function EmailVerificationScreen({
         >
           {Array.from({ length: 6 }).map((_, index) => {
             const digit = code[index];
+
             return (
               <View
                 key={index}
@@ -172,9 +176,11 @@ export default function EmailVerificationScreen({
           value={code}
           onChangeText={(value) => {
             if (verifying || verifyLockRef.current) return;
+
             const digits = value.replace(/\D/g, "").slice(0, 6);
             setError("");
             setCode(digits);
+
             if (digits.length === 6) void handleVerify(digits);
           }}
           style={styles.hiddenInput}

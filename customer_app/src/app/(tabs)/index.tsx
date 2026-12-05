@@ -1,4 +1,3 @@
-import ChowlinCartLoader from "@/components/ChowlinCartLoader";
 import VendorDetailModal from "@/components/VendorDetailModal";
 import { useAuth } from "@/context/AuthContext";
 import { Ad, api, API_BASE_URL, Vendor, Zone } from "@/services/api";
@@ -6,31 +5,57 @@ import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Dimensions, Image, Modal, NativeScrollEvent, NativeSyntheticEvent, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useMemo, useState } from "react";
+import {
+  Dimensions,
+  Image,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const ZONE_STORAGE_KEY = "@chowlin_customer_zone";
 const DEFAULT_ZONE = "Eziobodo";
+
 const { width: SCREEN_W } = Dimensions.get("window");
 const H_PAD = 20;
 const GAP = 12;
 const BANNER_W = SCREEN_W - H_PAD * 2;
 const SNAP = BANNER_W + GAP;
-const CAT_SIZE = 68;
-const RAIL_CARD_W = 160;
 
 const CATEGORIES = [
-  { name: "Rice", image: "https://images.unsplash.com/photo-1604329760661-e71dc83f8f26?w=200" },
-  { name: "Soup", image: "https://images.unsplash.com/photo-1547592180-85f173990554?w=200" },
-  { name: "Swallow", image: "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=200" },
-  { name: "Snacks", image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=200" },
-  { name: "Breakfast", image: "https://images.unsplash.com/photo-1525351484163-7529414344d8?w=200" },
+  {
+    name: "Rice",
+    image: "https://images.unsplash.com/photo-1604329760661-e71dc83f8f26?w=200",
+  },
+  {
+    name: "Soup",
+    image: "https://images.unsplash.com/photo-1547592180-85f173990554?w=200",
+  },
+  {
+    name: "Swallow",
+    image: "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=200",
+  },
+  {
+    name: "Snacks",
+    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=200",
+  },
+  {
+    name: "Breakfast",
+    image: "https://images.unsplash.com/photo-1525351484163-7529414344d8?w=200",
+  },
 ];
 
-function resolveUrl(url) {
+function resolveUrl(url: string | null | undefined): string {
   if (!url) return "";
   if (url.startsWith("http")) return url;
+
   return `${API_BASE_URL.replace(/\/+$/, "")}/${url.replace(/^\/+/, "")}`;
 }
 
@@ -40,14 +65,17 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const styles = createStyles(theme);
 
-  const [vendors, setVendors] = useState([]);
-  const [ads, setAds] = useState([]);
+  const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [ads, setAds] = useState<Ad[]>([]);
+  const [zones, setZones] = useState<Zone[]>([]);
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+
   const [searchQuery, setSearchQuery] = useState("");
-  const [zone, setZone] = useState(user?.lastZone?.trim() || DEFAULT_ZONE);
-  const [selectedVendorId, setSelectedVendorId] = useState(null);
+  const [zone, setZone] = useState(DEFAULT_ZONE);
+  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
 
   const firstName = user?.name?.split(" ")[0] ?? "Hii";
@@ -55,89 +83,262 @@ export default function HomeScreen() {
 
   const load = useCallback(async () => {
     setError("");
+
     try {
       const vendorsRes = await api.getVendors();
-      if (vendorsRes.success && vendorsRes.data) setVendors(vendorsRes.data.vendors.filter(v => v.isVerified !== false));
-      else { setVendors([]); setError(vendorsRes.message ?? "Could not load vendors"); }
-    } catch (err) { setVendors([]); setError("Could not load vendors"); }
-    api.getAds().then(res => setAds(res.success ? res.data.ads : [])).catch(() => setAds([]));
+
+      if (vendorsRes.success) {
+        setVendors(
+          vendorsRes.data.vendors.filter(
+            (vendor) => vendor.isVerified !== false,
+          ),
+        );
+      } else {
+        setVendors([]);
+        setError(vendorsRes.message ?? "Could not load vendors.");
+      }
+    } catch {
+      setVendors([]);
+      setError("Could not load vendors.");
+    }
+
+    try {
+      const adsRes = await api.getAds();
+
+      if (adsRes.success) {
+        setAds(adsRes.data.ads);
+      } else {
+        setAds([]);
+      }
+    } catch {
+      setAds([]);
+    }
   }, []);
 
-  useFocusEffect(useCallback(() => {
-    let active = true;
-    (async () => {
-      setLoading(true);
-      const stored = await AsyncStorage.getItem(ZONE_STORAGE_KEY);
-      if (active && stored?.trim()) setZone(stored);
-      else if (active && user?.lastZone?.trim()) setZone(user.lastZone);
-      if (active) await load();
-      if (active) setLoading(false);
-    })();
-    return () => { active = false; };
-  }, [load, user?.lastZone]));
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
 
-  const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+      const initialize = async () => {
+        setLoading(true);
 
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return vendors;
-    return vendors.filter(v => v.name.toLowerCase().includes(q) || v.zone.toLowerCase().includes(q) || (v.tags ?? []).some(t => t.toLowerCase().includes(q)));
-  }, [vendors, searchQuery]);
+        try {
+          const [storedZone, zonesRes] = await Promise.all([
+            AsyncStorage.getItem(ZONE_STORAGE_KEY),
+            api.getZones(),
+          ]);
 
-  const recommended = useMemo(() => {
-    const nz = zone.trim().toLowerCase();
-    return vendors.filter(v => v.zone.trim().toLowerCase() === nz).sort((a, b) => Number(b.isPopular) - Number(a.isPopular)).slice(0, 8);
-  }, [vendors, zone]);
+          if (!active) return;
 
-  const handleZonePicked = async (newZone) => {
-    setZone(newZone); setZonePickerOpen(false);
-    await AsyncStorage.setItem(ZONE_STORAGE_KEY, newZone);
-    if (token) {
-      const res = await api.updateProfile({ lastZone: newZone }, token);
-      if (res.success && res.data?.user) updateUser({ ...res.data.user, role: res.data.user.role });
+          if (zonesRes.success) {
+            const availableZones = zonesRes.data.zones;
+            setZones(availableZones);
+
+            const savedZone = availableZones.find(
+              (item) =>
+                item.id === user?.lastZone ||
+                item.name.toLowerCase() === storedZone?.trim().toLowerCase(),
+            );
+
+            if (savedZone) {
+              setZone(savedZone.name);
+            } else if (storedZone?.trim()) {
+              setZone(storedZone.trim());
+            } else {
+              setZone(DEFAULT_ZONE);
+            }
+          } else {
+            setZones([]);
+
+            if (storedZone?.trim()) {
+              setZone(storedZone.trim());
+            } else {
+              setZone(DEFAULT_ZONE);
+            }
+          }
+
+          await load();
+        } catch {
+          if (active) {
+            setError("Could not initialize the home screen.");
+          }
+        } finally {
+          if (active) {
+            setLoading(false);
+          }
+        }
+      };
+
+      void initialize();
+
+      return () => {
+        active = false;
+      };
+    }, [load, user?.lastZone]),
+  );
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
     }
   };
 
-  const selectedVendor = vendors.find(v => v._id === selectedVendorId) || null;
+  const filtered = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+
+    if (!query) return vendors;
+
+    return vendors.filter(
+      (vendor) =>
+        vendor.name.toLowerCase().includes(query) ||
+        vendor.zone.toLowerCase().includes(query) ||
+        (vendor.tags ?? []).some((tag) => tag.toLowerCase().includes(query)),
+    );
+  }, [vendors, searchQuery]);
+
+  const recommended = useMemo(() => {
+    const normalizedZone = zone.trim().toLowerCase();
+
+    return vendors
+      .filter((vendor) => vendor.zone.trim().toLowerCase() === normalizedZone)
+      .sort((a, b) => Number(b.isPopular) - Number(a.isPopular))
+      .slice(0, 8);
+  }, [vendors, zone]);
+
+  const handleZonePicked = async (selectedZone: Zone) => {
+    setZone(selectedZone.name);
+    setZonePickerOpen(false);
+
+    try {
+      await AsyncStorage.setItem(ZONE_STORAGE_KEY, selectedZone.name);
+    } catch {
+      setError("Could not save your selected delivery zone.");
+    }
+
+    if (!token) return;
+
+    const result = await api.updateProfile(
+      {
+        default_zone_id: selectedZone.id,
+      },
+      token,
+    );
+
+    if (result.success) {
+      updateUser({
+        lastZone: selectedZone.id,
+      });
+    } else {
+      setError(result.message ?? "Could not update your delivery zone.");
+    }
+  };
+
+  const selectedVendor =
+    vendors.find((vendor) => vendor._id === selectedVendorId) ?? null;
 
   return (
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <View style={styles.headerTopRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.greeting}>{new Date().getHours() < 12 ? "Morning" : new Date().getHours() < 17 ? "Afternoon" : "Evening"}, {firstName}</Text>
-            <Text style={styles.headerPrompt}>Hungry? Let's find{"\n"}something good.</Text>
+            <Text style={styles.greeting}>
+              {new Date().getHours() < 12
+                ? "Morning"
+                : new Date().getHours() < 17
+                  ? "Afternoon"
+                  : "Evening"}
+              , {firstName}
+            </Text>
+
+            <Text style={styles.headerPrompt}>
+              Hungry? Let's find{"\n"}something good.
+            </Text>
           </View>
+
           <View style={styles.avatarWrap}>
-            <Pressable style={styles.avatarBtn} onPress={() => router.navigate("/(tabs)/more")}>
-              {user?.avatar ? <Image source={{ uri: resolveUrl(user.avatar) }} style={styles.avatarImg} /> : <Text style={styles.avatarInitial}>{initial}</Text>}
+            <Pressable
+              style={styles.avatarBtn}
+              onPress={() => router.navigate("/(tabs)/more")}
+            >
+              {user?.avatar ? (
+                <Image
+                  source={{ uri: resolveUrl(user.avatar) }}
+                  style={styles.avatarImg}
+                />
+              ) : (
+                <Text style={styles.avatarInitial}>{initial}</Text>
+              )}
             </Pressable>
-            <Pressable style={styles.settingsBtn}><Ionicons name="settings" size={18} color="#FFF" /></Pressable>
+
+            <Pressable style={styles.settingsBtn}>
+              <Ionicons name="settings" size={18} color="#FFF" />
+            </Pressable>
           </View>
         </View>
 
-        <Pressable style={styles.locationChip} onPress={() => setZonePickerOpen(true)}>
-          <View style={styles.locationPin}><Ionicons name="location" size={16} color={theme.primary} /></View>
+        <Pressable
+          style={styles.locationChip}
+          onPress={() => setZonePickerOpen(true)}
+        >
+          <View style={styles.locationPin}>
+            <Ionicons name="location" size={16} color={theme.primary} />
+          </View>
+
           <View style={{ flex: 1 }}>
             <Text style={styles.locationLabel}>DELIVERING TO</Text>
             <Text style={styles.locationValue}>{zone}</Text>
           </View>
+
           <Ionicons name="chevron-down" size={18} color={theme.textGray} />
         </Pressable>
 
         <View style={styles.searchBar}>
           <Ionicons name="search" size={20} color={theme.textLight} />
-          <TextInput style={styles.searchInput} placeholder="Search restaurants" placeholderTextColor={theme.textLight} value={searchQuery} onChangeText={setSearchQuery} />
+
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search restaurants"
+            placeholderTextColor={theme.textLight}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
         </View>
       </View>
 
-      <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 120 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
+      <ScrollView
+        style={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: 120 }}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
+        {error ? (
+          <View style={styles.errorContainer}>
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : null}
+
         <View style={styles.block}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.catRow}>
-            {CATEGORIES.map(c => (
-              <Pressable key={c.name} style={styles.catItem}>
-                <View style={styles.catCircle}><Image source={{ uri: c.image }} style={styles.catImage} /></View>
-                <Text style={styles.catLabel}>{c.name}</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.catRow}
+          >
+            {CATEGORIES.map((category) => (
+              <Pressable key={category.name} style={styles.catItem}>
+                <View style={styles.catCircle}>
+                  <Image
+                    source={{ uri: category.image }}
+                    style={styles.catImage}
+                  />
+                </View>
+
+                <Text style={styles.catLabel}>{category.name}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -145,14 +346,43 @@ export default function HomeScreen() {
 
         {ads.length > 0 && (
           <View style={styles.block}>
-            <View style={styles.sectionHead}><Text style={styles.sectionLabel}>FEATURED</Text></View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} snapToInterval={SNAP} contentContainerStyle={{ paddingHorizontal: H_PAD, gap: GAP }}>
-              {ads.map(item => (
-                <Pressable key={item.id} style={styles.banner} onPress={() => item.vendor_id && setSelectedVendorId(item.vendor_id)}>
-                  <Image source={{ uri: item.image_url }} style={styles.bannerImage} />
+            <View style={styles.sectionHead}>
+              <Text style={styles.sectionLabel}>FEATURED</Text>
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              snapToInterval={SNAP}
+              contentContainerStyle={{
+                paddingHorizontal: H_PAD,
+                gap: GAP,
+              }}
+            >
+              {ads.map((item) => (
+                <Pressable
+                  key={item.id}
+                  style={styles.banner}
+                  onPress={() => {
+                    if (item.vendor_id) {
+                      setSelectedVendorId(item.vendor_id);
+                    }
+                  }}
+                >
+                  <Image
+                    source={{ uri: item.image_url }}
+                    style={styles.bannerImage}
+                  />
+
                   <View style={styles.bannerGradientBottom} />
+
                   <View style={styles.bannerText}>
-                    <View style={styles.bannerKickerPill}><Text style={styles.bannerKicker}>{item.type.toUpperCase()}</Text></View>
+                    <View style={styles.bannerKickerPill}>
+                      <Text style={styles.bannerKicker}>
+                        {item.type.toUpperCase()}
+                      </Text>
+                    </View>
+
                     <Text style={styles.bannerTitle}>{item.title}</Text>
                   </View>
                 </Pressable>
@@ -163,35 +393,91 @@ export default function HomeScreen() {
 
         {recommended.length > 0 && (
           <View style={styles.block}>
-            <View style={styles.sectionHead}><Text style={styles.sectionLabel}>POPULAR NEAR YOU</Text><Text style={styles.sectionAction}>See all</Text></View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.railRow}>
-              {recommended.map(v => (
-                <Pressable key={v._id} style={styles.railCard} onPress={() => setSelectedVendorId(v._id)}>
-                  <Image source={{ uri: resolveUrl(v.image) }} style={styles.railImage} />
-                  <Text style={styles.railName} numberOfLines={1}>{v.name}</Text>
-                  <Text style={styles.railMetaText}>{v.rating} ★ • {v.time} min</Text>
+            <View style={styles.sectionHead}>
+              <Text style={styles.sectionLabel}>POPULAR NEAR YOU</Text>
+
+              <Text style={styles.sectionAction}>See all</Text>
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.railRow}
+            >
+              {recommended.map((vendor) => (
+                <Pressable
+                  key={vendor._id}
+                  style={styles.railCard}
+                  onPress={() => setSelectedVendorId(vendor._id)}
+                >
+                  <Image
+                    source={{ uri: resolveUrl(vendor.image) }}
+                    style={styles.railImage}
+                  />
+
+                  <Text style={styles.railName} numberOfLines={1}>
+                    {vendor.name}
+                  </Text>
+
+                  <Text style={styles.railMetaText}>
+                    {vendor.rating} ★ • {vendor.time} min
+                  </Text>
                 </Pressable>
               ))}
             </ScrollView>
           </View>
         )}
+
+        {!loading && filtered.length === 0 && (
+          <View style={styles.emptyContainer}>
+            <Text style={styles.emptyText}>
+              No vendors found for this search.
+            </Text>
+          </View>
+        )}
       </ScrollView>
 
-      <VendorDetailModal vendorId={selectedVendorId} vendor={selectedVendor} onClose={() => setSelectedVendorId(null)} />
-      
-      <Modal visible={zonePickerOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setZonePickerOpen(false)}>
+      <VendorDetailModal
+        vendorId={selectedVendorId}
+        vendor={selectedVendor}
+        onClose={() => setSelectedVendorId(null)}
+      />
+
+      <Modal
+        visible={zonePickerOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setZonePickerOpen(false)}
+      >
         <View style={styles.zoneSheet}>
           <View style={styles.zoneSheetHeader}>
-            <Pressable onPress={() => setZonePickerOpen(false)}><Ionicons name="close" size={22} color={theme.textDark} /></Pressable>
+            <Pressable onPress={() => setZonePickerOpen(false)}>
+              <Ionicons name="close" size={22} color={theme.textDark} />
+            </Pressable>
+
             <Text style={styles.zoneSheetTitle}>Delivering to</Text>
+
             <View style={{ width: 40 }} />
           </View>
+
           <View style={{ padding: 20 }}>
-            {["Eziobodo", "Back Gate", "Ihiagwa"].map(z => (
-              <Pressable key={z} style={styles.zoneRow} onPress={() => handleZonePicked(z)}>
-                <Text style={styles.zoneRowLabel}>{z}</Text>
-              </Pressable>
-            ))}
+            {zones.length > 0 ? (
+              zones.map((item) => (
+                <Pressable
+                  key={item.id}
+                  style={styles.zoneRow}
+                  onPress={() => {
+                    void handleZonePicked(item);
+                  }}
+                >
+                  <Text style={styles.zoneRowLabel}>{item.name}</Text>
+                </Pressable>
+              ))
+            ) : (
+              <Text style={styles.emptyText}>
+                No delivery zones are currently available.
+              </Text>
+            )}
           </View>
         </View>
       </Modal>
@@ -199,50 +485,274 @@ export default function HomeScreen() {
   );
 }
 
-function createStyles(t) {
+function createStyles(t: Theme) {
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: "#FFFFFF" },
-    scroll: { flex: 1 },
-    header: { paddingHorizontal: H_PAD, paddingBottom: 12 },
-    headerTopRow: { flexDirection: "row", alignItems: "flex-start", gap: 12, marginBottom: 24 },
-    greeting: { fontSize: 14, color: t.textGray, marginBottom: 4, fontWeight: "600" },
-    headerPrompt: { fontSize: 28, color: "#000", letterSpacing: -1, lineHeight: 34, fontWeight: "800" },
-    avatarWrap: { position: "relative", alignItems: "flex-end" },
-    avatarBtn: { width: 50, height: 50, borderRadius: 25, backgroundColor: t.primary, justifyContent: "center", alignItems: "center", overflow: "hidden" },
-    avatarImg: { width: "100%", height: "100%" },
-    avatarInitial: { color: "#FFF", fontSize: 18, fontWeight: "800" },
-    settingsBtn: { position: "absolute", top: 35, right: 0, width: 32, height: 32, borderRadius: 16, backgroundColor: "#E5E7EB", justifyContent: "center", alignItems: "center" },
-    locationChip: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 16, backgroundColor: "#FFF", borderWidth: 1, borderColor: "#F3F4F6", marginBottom: 16, elevation: 2 },
-    locationPin: { width: 36, height: 36, borderRadius: 12, backgroundColor: t.primary + "10", justifyContent: "center", alignItems: "center" },
-    locationLabel: { fontSize: 10, color: t.textGray, fontWeight: "700", marginBottom: 2 },
-    locationValue: { fontSize: 16, color: "#000", fontWeight: "800" },
-    searchBar: { flexDirection: "row", alignItems: "center", gap: 12, height: 56, paddingHorizontal: 16, backgroundColor: "#FFF", borderRadius: 16, borderWidth: 1, borderColor: "#F3F4F6", elevation: 2 },
-    searchInput: { flex: 1, fontSize: 16, color: "#000" },
-    block: { marginTop: 20 },
-    sectionHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: H_PAD, marginBottom: 16 },
-    sectionLabel: { fontSize: 11, letterSpacing: 1.4, color: "#9CA3AF", fontWeight: "700" },
-    sectionAction: { fontSize: 14, color: t.primary, fontWeight: "700" },
-    catRow: { paddingHorizontal: H_PAD, gap: 16 },
-    catItem: { alignItems: "center", width: 70 },
-    catCircle: { width: 70, height: 70, borderRadius: 35, overflow: "hidden", borderWidth: 3, borderColor: "#FFF", elevation: 3 },
-    catImage: { width: "100%", height: "100%" },
-    catLabel: { marginTop: 8, fontSize: 13, color: "#000", fontWeight: "600" },
-    banner: { width: BANNER_W, height: 200, borderRadius: 24, overflow: "hidden", position: "relative" },
-    bannerImage: { width: "100%", height: "100%" },
-    bannerGradientBottom: { position: "absolute", left: 0, right: 0, bottom: 0, height: 120, backgroundColor: "rgba(0,0,0,0.7)" },
-    bannerText: { position: "absolute", left: 20, right: 20, bottom: 20 },
-    bannerKickerPill: { alignSelf: "flex-start", backgroundColor: "#F5C518", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, marginBottom: 10 },
-    bannerKicker: { fontSize: 10, color: "#0F1A17", fontWeight: "700" },
-    bannerTitle: { fontSize: 24, color: "#FFF", fontWeight: "800" },
-    railRow: { paddingHorizontal: H_PAD, gap: 16 },
-    railCard: { width: 160 },
-    railImage: { width: 160, height: 120, borderRadius: 16, marginBottom: 12 },
-    railName: { fontSize: 16, color: "#000", fontWeight: "800", marginBottom: 6 },
-    railMetaText: { fontSize: 12, color: "#6B7280", fontWeight: "500" },
-    zoneSheet: { flex: 1, backgroundColor: t.background },
-    zoneSheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, height: 60 },
-    zoneSheetTitle: { fontSize: 17, fontWeight: "800" },
-    zoneRow: { paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-    zoneRowLabel: { fontSize: 16, fontWeight: "600" }
+    container: {
+      flex: 1,
+      backgroundColor: "#FFFFFF",
+    },
+    scroll: {
+      flex: 1,
+    },
+    header: {
+      paddingHorizontal: H_PAD,
+      paddingBottom: 12,
+    },
+    headerTopRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 12,
+      marginBottom: 24,
+    },
+    greeting: {
+      fontSize: 14,
+      color: t.textGray,
+      marginBottom: 4,
+      fontWeight: "600",
+    },
+    headerPrompt: {
+      fontSize: 28,
+      color: "#000",
+      letterSpacing: -1,
+      lineHeight: 34,
+      fontWeight: "800",
+    },
+    avatarWrap: {
+      position: "relative",
+      alignItems: "flex-end",
+    },
+    avatarBtn: {
+      width: 50,
+      height: 50,
+      borderRadius: 25,
+      backgroundColor: t.primary,
+      justifyContent: "center",
+      alignItems: "center",
+      overflow: "hidden",
+    },
+    avatarImg: {
+      width: "100%",
+      height: "100%",
+    },
+    avatarInitial: {
+      color: "#FFF",
+      fontSize: 18,
+      fontWeight: "800",
+    },
+    settingsBtn: {
+      position: "absolute",
+      top: 35,
+      right: 0,
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      backgroundColor: "#E5E7EB",
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    locationChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      borderRadius: 16,
+      backgroundColor: "#FFF",
+      borderWidth: 1,
+      borderColor: "#F3F4F6",
+      marginBottom: 16,
+      elevation: 2,
+    },
+    locationPin: {
+      width: 36,
+      height: 36,
+      borderRadius: 12,
+      backgroundColor: t.primary + "10",
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    locationLabel: {
+      fontSize: 10,
+      color: t.textGray,
+      fontWeight: "700",
+      marginBottom: 2,
+    },
+    locationValue: {
+      fontSize: 16,
+      color: "#000",
+      fontWeight: "800",
+    },
+    searchBar: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      height: 56,
+      paddingHorizontal: 16,
+      backgroundColor: "#FFF",
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: "#F3F4F6",
+      elevation: 2,
+    },
+    searchInput: {
+      flex: 1,
+      fontSize: 16,
+      color: "#000",
+    },
+    block: {
+      marginTop: 20,
+    },
+    sectionHead: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: H_PAD,
+      marginBottom: 16,
+    },
+    sectionLabel: {
+      fontSize: 11,
+      letterSpacing: 1.4,
+      color: "#9CA3AF",
+      fontWeight: "700",
+    },
+    sectionAction: {
+      fontSize: 14,
+      color: t.primary,
+      fontWeight: "700",
+    },
+    catRow: {
+      paddingHorizontal: H_PAD,
+      gap: 16,
+    },
+    catItem: {
+      alignItems: "center",
+      width: 70,
+    },
+    catCircle: {
+      width: 70,
+      height: 70,
+      borderRadius: 35,
+      overflow: "hidden",
+      borderWidth: 3,
+      borderColor: "#FFF",
+      elevation: 3,
+    },
+    catImage: {
+      width: "100%",
+      height: "100%",
+    },
+    catLabel: {
+      marginTop: 8,
+      fontSize: 13,
+      color: "#000",
+      fontWeight: "600",
+    },
+    banner: {
+      width: BANNER_W,
+      height: 200,
+      borderRadius: 24,
+      overflow: "hidden",
+      position: "relative",
+    },
+    bannerImage: {
+      width: "100%",
+      height: "100%",
+    },
+    bannerGradientBottom: {
+      position: "absolute",
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: 120,
+      backgroundColor: "rgba(0,0,0,0.7)",
+    },
+    bannerText: {
+      position: "absolute",
+      left: 20,
+      right: 20,
+      bottom: 20,
+    },
+    bannerKickerPill: {
+      alignSelf: "flex-start",
+      backgroundColor: "#F5C518",
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: 999,
+      marginBottom: 10,
+    },
+    bannerKicker: {
+      fontSize: 10,
+      color: "#0F1A17",
+      fontWeight: "700",
+    },
+    bannerTitle: {
+      fontSize: 24,
+      color: "#FFF",
+      fontWeight: "800",
+    },
+    railRow: {
+      paddingHorizontal: H_PAD,
+      gap: 16,
+    },
+    railCard: {
+      width: 160,
+    },
+    railImage: {
+      width: 160,
+      height: 120,
+      borderRadius: 16,
+      marginBottom: 12,
+    },
+    railName: {
+      fontSize: 16,
+      color: "#000",
+      fontWeight: "800",
+      marginBottom: 6,
+    },
+    railMetaText: {
+      fontSize: 12,
+      color: "#6B7280",
+      fontWeight: "500",
+    },
+    zoneSheet: {
+      flex: 1,
+      backgroundColor: t.background,
+    },
+    zoneSheetHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 12,
+      height: 60,
+    },
+    zoneSheetTitle: {
+      fontSize: 17,
+      fontWeight: "800",
+    },
+    zoneRow: {
+      paddingVertical: 16,
+      borderBottomWidth: 1,
+      borderBottomColor: "#F3F4F6",
+    },
+    zoneRowLabel: {
+      fontSize: 16,
+      fontWeight: "600",
+    },
+    errorContainer: {
+      paddingHorizontal: H_PAD,
+      paddingTop: 12,
+    },
+    errorText: {
+      color: "#B91C1C",
+      fontSize: 13,
+    },
+    emptyContainer: {
+      padding: 20,
+      alignItems: "center",
+    },
+    emptyText: {
+      color: "#6B7280",
+      fontSize: 14,
+    },
   });
 }

@@ -1,11 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useFlutterwaveCheckout } from "flutterwave-react-native";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,292 +12,705 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useAuth } from "@/context/AuthContext";
-import { api } from "@/services/api";
+import { api, OrderDetail } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 
 const STEPS = [
-  { status: "pending_payment", label: "Order Placed", icon: "receipt-outline" },
-  { status: "paid", label: "Payment Confirmed", icon: "card-outline" },
+  {
+    status: "pending_payment",
+    label: "Order Placed",
+    description: "Your order has been created.",
+    icon: "receipt-outline",
+  },
+  {
+    status: "awaiting_vendor",
+    label: "Payment Confirmed",
+    description: "Your payment has been confirmed.",
+    icon: "card-outline",
+  },
   {
     status: "accepted",
     label: "Accepted by Vendor",
+    description: "The vendor has accepted your order.",
     icon: "checkmark-circle-outline",
   },
-  { status: "preparing", label: "Preparing Food", icon: "restaurant-outline" },
-  { status: "ready", label: "Ready for Pickup", icon: "bag-check-outline" },
-  { status: "picked_up", label: "On the Way", icon: "bicycle-outline" },
-  { status: "delivered", label: "Delivered", icon: "home-outline" },
+  {
+    status: "preparing",
+    label: "Preparing Food",
+    description: "Your food is being prepared.",
+    icon: "restaurant-outline",
+  },
+  {
+    status: "ready_for_pickup",
+    label: "Ready for Pickup",
+    description: "Your order is ready for the rider.",
+    icon: "bag-check-outline",
+  },
+  {
+    status: "picked_up",
+    label: "Picked Up",
+    description: "The rider has collected your order.",
+    icon: "bicycle-outline",
+  },
+  {
+    status: "on_the_way",
+    label: "On the Way",
+    description: "Your order is on its way.",
+    icon: "navigate-outline",
+  },
+  {
+    status: "delivered",
+    label: "Delivered",
+    description: "Your order has been delivered.",
+    icon: "home-outline",
+  },
+];
+
+const COMPLETED_STATUSES = [
+  "awaiting_vendor",
+  "accepted",
+  "preparing",
+  "ready_for_pickup",
+  "picked_up",
+  "on_the_way",
+  "delivered",
 ];
 
 export default function OrderTrackingScreen() {
-  const { id } = useLocalSearchParams();
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const orderId = Array.isArray(id) ? id[0] : id;
+
   const router = useRouter();
   const { token } = useAuth();
   const { theme } = useTheme();
   const styles = createStyles(theme);
 
-  const [order, setOrder] = useState<any>(null);
+  const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [verifying, setVerifying] = useState(false);
-  const verifyInterval = useRef<any>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
 
   const loadOrder = useCallback(async () => {
-    if (!token || !id) return;
-    const res = await api.getOrderDetails(token, id as string);
-    if (res.success) setOrder(res.data);
-    return res.success ? res.data : null;
-  }, [token, id]);
+    if (!token || !orderId) {
+      setError("Your session has expired. Please sign in again.");
+      return;
+    }
+
+    try {
+      const result = await api.getOrderDetails(token, orderId);
+
+      if (result.success && result.data) {
+        setOrder(result.data);
+        setError("");
+      } else {
+        setError(result.message || "Unable to load this order.");
+      }
+    } catch {
+      setError("Something went wrong while loading your order.");
+    }
+  }, [token, orderId]);
 
   useFocusEffect(
     useCallback(() => {
-      setLoading(true);
-      loadOrder().finally(() => setLoading(false));
+      let active = true;
+
+      const fetchOrder = async () => {
+        setLoading(true);
+
+        if (active) {
+          await loadOrder();
+        }
+
+        if (active) {
+          setLoading(false);
+        }
+      };
+
+      fetchOrder();
+
+      return () => {
+        active = false;
+      };
     }, [loadOrder]),
   );
 
-  // Initialize the Flutterwave hook
-  const handleFlutterPayment = useFlutterwaveCheckout({
-    public_key: process.env.EXPO_PUBLIC_FLW_PUBLIC_KEY as string,
-    tx_ref: `CHW-${Date.now()}`,
-    amount: order ? order.total_kobo / 100 : 0,
-    currency: "NGN",
-    payment_options: "card",
-    customer: {
-      email: "customer@chowlin.com", // Ideally pull from AuthContext
-      phone_number: order?.customer_phone || "",
-      name: "Chowlin Customer",
-    },
-    customizations: {
-      title: "Chowlin Payment",
-      description: `Payment for order ${order?.id?.slice(0, 8)}`,
-    },
-    callback: (response) => {
-      // When payment is done, close the flutterwave modal and show verifying overlay
-      setVerifying(true);
+  const handleRefresh = async () => {
+    if (refreshing) return;
 
-      let attempts = 0;
-      // Poll the backend to see if the webhook has confirmed the order
-      verifyInterval.current = setInterval(async () => {
-        attempts++;
-        const updated = await loadOrder();
+    setRefreshing(true);
+    await loadOrder();
+    setRefreshing(false);
+  };
 
-        if (updated && updated.status !== "pending_payment") {
-          clearInterval(verifyInterval.current);
-          setVerifying(false);
-        } else if (attempts >= 8) {
-          clearInterval(verifyInterval.current);
-          setVerifying(false);
-          Alert.alert(
-            "Payment Pending",
-            "We are still waiting for the bank. Please refresh in a minute.",
-          );
-        }
-      }, 2000);
-    },
-    onAbort: () => {
-      Alert.alert("Cancelled", "Payment was cancelled.");
-    },
-  });
+  const formatNaira = (amountKobo: number) =>
+    `₦${(amountKobo / 100).toLocaleString("en-NG", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
 
-  if (loading)
+  const goToPayment = () => {
+    if (!orderId) return;
+
+    router.push({
+      pathname: "/payment/[id]",
+      params: { id: orderId },
+    });
+  };
+
+  if (loading) {
     return (
-      <SafeAreaView style={styles.container}>
-        <ActivityIndicator size="large" style={{ marginTop: 50 }} />
+      <SafeAreaView style={styles.container} edges={["top"]}>
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color={theme.primary} />
+          <Text style={styles.loadingText}>Loading your order...</Text>
+        </View>
       </SafeAreaView>
     );
-  if (!order)
+  }
+
+  if (!order) {
     return (
-      <SafeAreaView style={styles.container}>
-        <Text style={{ padding: 20 }}>Order not found.</Text>
+      <SafeAreaView style={styles.container} edges={["top"]}>
+        <View style={styles.header}>
+          <Pressable onPress={() => router.back()} hitSlop={10}>
+            <Ionicons name="arrow-back" size={24} color={theme.textDark} />
+          </Pressable>
+
+          <Text style={styles.headerTitle}>Track Order</Text>
+          <View style={{ width: 24 }} />
+        </View>
+
+        <View style={styles.emptyContainer}>
+          <Ionicons
+            name="alert-circle-outline"
+            size={48}
+            color={theme.textGray}
+          />
+
+          <Text style={styles.emptyTitle}>Order Not Available</Text>
+
+          <Text style={styles.emptyDescription}>
+            {error || "We couldn't find this order."}
+          </Text>
+
+          <Pressable style={styles.primaryButton} onPress={handleRefresh}>
+            <Text style={styles.primaryButtonText}>Try Again</Text>
+          </Pressable>
+        </View>
       </SafeAreaView>
     );
+  }
 
-  const currentStepIndex = STEPS.findIndex((s) => s.status === order.status);
-  const displayIndex =
-    order.status === "awaiting_vendor"
-      ? 1
-      : currentStepIndex === -1
-        ? 0
-        : currentStepIndex;
+  const orderAmount = Number(order.total_kobo);
+  const validAmount = Number.isSafeInteger(orderAmount) && orderAmount >= 0;
+
+  const currentStepIndex = STEPS.findIndex(
+    (step) => step.status === order.status,
+  );
+
+  const displayIndex = currentStepIndex === -1 ? -1 : currentStepIndex;
+
+  const isPaid = COMPLETED_STATUSES.includes(order.status);
+  const isDelivered = order.status === "delivered";
+  const isPendingPayment = order.status === "pending_payment";
+  const isExpired = order.status === "expired_refunded";
+  const isCancelled = order.status === "cancelled";
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} />
+        <Pressable onPress={() => router.back()} hitSlop={10}>
+          <Ionicons name="arrow-back" size={24} color={theme.textDark} />
         </Pressable>
+
         <Text style={styles.headerTitle}>Track Order</Text>
-        <View style={{ width: 24 }} />
+
+        <Pressable onPress={handleRefresh} disabled={refreshing} hitSlop={10}>
+          {refreshing ? (
+            <ActivityIndicator size="small" color={theme.primary} />
+          ) : (
+            <Ionicons name="refresh-outline" size={23} color={theme.primary} />
+          )}
+        </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 20 }}>
-        <Text style={{ fontSize: 24, fontWeight: "800", marginBottom: 8 }}>
-          {order.vendors?.name}
-        </Text>
-        <Text style={{ fontSize: 16, color: theme.textGray, marginBottom: 20 }}>
-          Total: ₦{(order.total_kobo / 100).toLocaleString()}
-        </Text>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollContent}
+      >
+        <View style={styles.orderHeaderCard}>
+          <View style={styles.orderHeaderTop}>
+            <View style={styles.orderIcon}>
+              <Ionicons
+                name="receipt-outline"
+                size={25}
+                color={theme.primary}
+              />
+            </View>
 
-        {order.status === "pending_payment" && (
-          <View style={styles.payBox}>
-            <Text style={styles.payTitle}>Payment Required</Text>
-            <Text style={styles.payDesc}>
-              Your order has been created. Complete payment to send it to the
-              vendor.
+            <View style={styles.orderHeaderInfo}>
+              <Text style={styles.vendorTitle}>
+                {order.vendors?.name || "Your Order"}
+              </Text>
+              <Text style={styles.orderId}>Order ID: {orderId}</Text>
+            </View>
+          </View>
+
+          <View style={styles.orderDivider} />
+
+          <View style={styles.totalRow}>
+            <Text style={styles.totalLabel}>Order Total</Text>
+            <Text style={styles.orderTotal}>
+              {validAmount ? formatNaira(orderAmount) : "Unavailable"}
             </Text>
-            <Pressable
-              style={styles.payBtn}
-              onPress={() => {
-                // This triggers the in-app Flutterwave modal
-                handleFlutterPayment({
-                  callback: (response) => {
-                    setVerifying(true);
-                    let attempts = 0;
-                    verifyInterval.current = setInterval(async () => {
-                      attempts++;
-                      const updated = await loadOrder();
-                      if (updated && updated.status !== "pending_payment") {
-                        clearInterval(verifyInterval.current);
-                        setVerifying(false);
-                      } else if (attempts >= 8) {
-                        clearInterval(verifyInterval.current);
-                        setVerifying(false);
-                        Alert.alert(
-                          "Payment Pending",
-                          "We are still waiting for the bank. Please refresh in a minute.",
-                        );
-                      }
-                    }, 2000);
-                  },
-                  onAbort: () =>
-                    Alert.alert("Cancelled", "Payment was cancelled."),
-                });
-              }}
-            >
-              <Ionicons name="card" size={20} color="#FFF" />
-              <Text style={styles.payBtnText}>Pay with Flutterwave</Text>
-            </Pressable>
+          </View>
+        </View>
+
+        {isPendingPayment && (
+          <View style={styles.noticeBox}>
+            <Ionicons name="time-outline" size={23} color="#B7791F" />
+
+            <View style={styles.noticeContent}>
+              <Text style={styles.noticeTitle}>Payment Required</Text>
+              <Text style={styles.noticeDescription}>
+                Your order is waiting for payment confirmation. Complete payment
+                before the vendor can begin processing your order.
+              </Text>
+
+              <Pressable style={styles.checkoutButton} onPress={goToPayment}>
+                <Text style={styles.checkoutButtonText}>
+                  Continue to Payment
+                </Text>
+                <Ionicons name="arrow-forward" size={17} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </View>
         )}
 
-        <View style={{ marginTop: 20 }}>
-          {STEPS.map((step, index) => {
-            const done = index <= displayIndex;
-            return (
-              <View
-                key={step.status}
-                style={{ flexDirection: "row", marginBottom: 24 }}
-              >
-                <View
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 18,
-                    backgroundColor: done ? theme.primary : "#EEE",
-                    justifyContent: "center",
-                    alignItems: "center",
-                  }}
-                >
-                  <Ionicons
-                    name={step.icon as any}
-                    size={16}
-                    color={done ? "#FFF" : "#999"}
-                  />
-                </View>
-                <View style={{ marginLeft: 16, justifyContent: "center" }}>
-                  <Text
-                    style={{
-                      fontSize: 16,
-                      fontWeight: "700",
-                      color: done ? "#000" : "#999",
-                    }}
-                  >
-                    {step.label}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </ScrollView>
+        {isPaid && (
+          <View style={styles.successBox}>
+            <Ionicons name="checkmark-circle" size={25} color="#10B981" />
 
-      {/* Smooth Verification Overlay */}
-      <Modal visible={verifying} transparent animationType="fade">
-        <View style={styles.verifyOverlay}>
-          <View style={styles.verifyBox}>
-            <ActivityIndicator size="large" color={theme.primary} />
-            <Text style={styles.verifyTitle}>Verifying Payment</Text>
-            <Text style={styles.verifyText}>
-              Please wait while we confirm your transaction securely...
-            </Text>
+            <View style={styles.noticeContent}>
+              <Text style={styles.successTitle}>
+                {isDelivered ? "Order Delivered" : "Payment Confirmed"}
+              </Text>
+
+              <Text style={styles.successDescription}>
+                {isDelivered
+                  ? "Your order has been successfully delivered."
+                  : "Your payment has been confirmed. Your order is being processed."}
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {isExpired && (
+          <View style={styles.noticeBox}>
+            <Ionicons name="alert-circle-outline" size={23} color="#DC6B36" />
+
+            <View style={styles.noticeContent}>
+              <Text style={styles.noticeTitle}>Order Expired</Text>
+              <Text style={styles.noticeDescription}>
+                This order expired. Any eligible refund is returned to Chowlin
+                Credit.
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {isCancelled && (
+          <View style={styles.noticeBox}>
+            <Ionicons name="close-circle-outline" size={23} color="#DC6B36" />
+
+            <View style={styles.noticeContent}>
+              <Text style={styles.noticeTitle}>Order Cancelled</Text>
+              <Text style={styles.noticeDescription}>
+                This order has been cancelled.
+              </Text>
+            </View>
+          </View>
+        )}
+
+        <View style={styles.trackingCard}>
+          <View style={styles.trackingHeading}>
+            <View>
+              <Text style={styles.sectionTitle}>Order Progress</Text>
+              <Text style={styles.sectionDescription}>
+                Follow your order from placement to delivery.
+              </Text>
+            </View>
+
+            <Ionicons
+              name="navigate-circle-outline"
+              size={27}
+              color={theme.primary}
+            />
+          </View>
+
+          <View style={styles.timeline}>
+            {STEPS.map((step, index) => {
+              const done = index <= displayIndex;
+              const active = index === displayIndex;
+              const last = index === STEPS.length - 1;
+
+              return (
+                <View key={step.status} style={styles.timelineRow}>
+                  <View style={styles.timelineTrack}>
+                    <View
+                      style={[
+                        styles.timelineIcon,
+                        done && styles.timelineIconDone,
+                        active && styles.timelineIconActive,
+                      ]}
+                    >
+                      <Ionicons
+                        name={step.icon as keyof typeof Ionicons.glyphMap}
+                        size={17}
+                        color={done ? "#FFFFFF" : theme.textGray}
+                      />
+                    </View>
+
+                    {!last && (
+                      <View
+                        style={[
+                          styles.timelineLine,
+                          index < displayIndex && styles.timelineLineDone,
+                        ]}
+                      />
+                    )}
+                  </View>
+
+                  <View style={styles.timelineText}>
+                    <Text
+                      style={[
+                        styles.timelineLabel,
+                        done && styles.timelineLabelDone,
+                      ]}
+                    >
+                      {step.label}
+                    </Text>
+
+                    <Text style={styles.timelineDescription}>
+                      {step.description}
+                    </Text>
+
+                    {active && (
+                      <View style={styles.currentStatus}>
+                        <View style={styles.currentStatusDot} />
+                        <Text style={styles.currentStatusText}>
+                          Current status
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+              );
+            })}
           </View>
         </View>
-      </Modal>
+
+        <View style={styles.footerNote}>
+          <Ionicons
+            name="shield-checkmark-outline"
+            size={19}
+            color={theme.textGray}
+          />
+          <Text style={styles.footerNoteText}>
+            Your order status is updated from Chowlin's order server. Refresh
+            this page to check for updates.
+          </Text>
+        </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 function createStyles(t: Theme) {
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: t.background },
+    container: {
+      flex: 1,
+      backgroundColor: t.background,
+    },
     header: {
+      height: 60,
+      paddingHorizontal: 18,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      padding: 14,
-      height: 60,
     },
-    headerTitle: { fontSize: 18, fontWeight: "800" },
-    payBox: {
-      backgroundColor: t.primary + "10",
-      padding: 20,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: t.primary + "30",
-      marginBottom: 20,
-    },
-    payTitle: {
+    headerTitle: {
       fontSize: 18,
       fontWeight: "800",
-      color: t.primary,
-      marginBottom: 8,
-    },
-    payDesc: {
-      fontSize: 14,
       color: t.textDark,
-      marginBottom: 16,
-      lineHeight: 20,
     },
-    payBtn: {
+    scrollContent: {
+      padding: 18,
+      paddingBottom: 35,
+    },
+    loadingContainer: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 12,
+    },
+    loadingText: {
+      fontSize: 13,
+      color: t.textGray,
+      fontWeight: "600",
+    },
+    emptyContainer: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      padding: 25,
+    },
+    emptyTitle: {
+      fontSize: 20,
+      fontWeight: "800",
+      color: t.textDark,
+      marginTop: 15,
+    },
+    emptyDescription: {
+      fontSize: 14,
+      color: t.textGray,
+      textAlign: "center",
+      lineHeight: 21,
+      marginTop: 8,
+      marginBottom: 20,
+    },
+    orderHeaderCard: {
+      backgroundColor: t.primary + "10",
+      borderRadius: 17,
+      borderWidth: 1,
+      borderColor: t.primary + "25",
+      padding: 17,
+      marginBottom: 18,
+    },
+    orderHeaderTop: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 13,
+    },
+    orderIcon: {
+      width: 48,
+      height: 48,
+      borderRadius: 14,
+      backgroundColor: t.background,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    orderHeaderInfo: {
+      flex: 1,
+    },
+    vendorTitle: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: t.textDark,
+    },
+    orderId: {
+      fontSize: 11,
+      color: t.textGray,
+      marginTop: 5,
+    },
+    orderDivider: {
+      height: 1,
+      backgroundColor: t.textGray + "25",
+      marginVertical: 16,
+    },
+    totalRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    totalLabel: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: t.textGray,
+    },
+    orderTotal: {
+      fontSize: 21,
+      fontWeight: "900",
+      color: t.primary,
+    },
+    noticeBox: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 12,
+      backgroundColor: "#FDF5E6",
+      borderRadius: 14,
+      padding: 15,
+      marginBottom: 18,
+    },
+    noticeContent: {
+      flex: 1,
+    },
+    noticeTitle: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: "#8A5A12",
+      marginBottom: 5,
+    },
+    noticeDescription: {
+      fontSize: 12,
+      color: "#8A5A12",
+      lineHeight: 19,
+    },
+    checkoutButton: {
       backgroundColor: t.primary,
-      height: 50,
-      borderRadius: 12,
+      minHeight: 44,
+      borderRadius: 10,
+      marginTop: 14,
+      paddingHorizontal: 14,
       flexDirection: "row",
       justifyContent: "center",
       alignItems: "center",
-      gap: 8,
+      gap: 9,
     },
-    payBtnText: { color: "#FFF", fontSize: 16, fontWeight: "700" },
-    verifyOverlay: {
-      flex: 1,
-      backgroundColor: "rgba(0,0,0,0.6)",
-      justifyContent: "center",
-      alignItems: "center",
-    },
-    verifyBox: {
-      backgroundColor: "#FFF",
-      padding: 30,
-      borderRadius: 20,
-      alignItems: "center",
-      width: "80%",
-    },
-    verifyTitle: {
-      fontSize: 18,
+    checkoutButtonText: {
+      fontSize: 13,
       fontWeight: "800",
-      color: "#000",
-      marginTop: 16,
-      marginBottom: 8,
+      color: "#FFFFFF",
     },
-    verifyText: { fontSize: 14, color: "#666", textAlign: "center" },
+    successBox: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 12,
+      backgroundColor: "#10B98115",
+      borderRadius: 14,
+      padding: 15,
+      marginBottom: 18,
+    },
+    successTitle: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: "#047857",
+      marginBottom: 5,
+    },
+    successDescription: {
+      fontSize: 12,
+      color: t.textDark,
+      lineHeight: 19,
+    },
+    trackingCard: {
+      backgroundColor: t.primary + "08",
+      borderWidth: 1,
+      borderColor: t.textGray + "25",
+      borderRadius: 17,
+      padding: 17,
+    },
+    trackingHeading: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 25,
+    },
+    sectionTitle: {
+      fontSize: 18,
+      fontWeight: "900",
+      color: t.textDark,
+    },
+    sectionDescription: {
+      fontSize: 12,
+      color: t.textGray,
+      marginTop: 5,
+    },
+    timeline: {
+      paddingLeft: 2,
+    },
+    timelineRow: {
+      flexDirection: "row",
+      minHeight: 77,
+    },
+    timelineTrack: {
+      width: 40,
+      alignItems: "center",
+    },
+    timelineIcon: {
+      width: 35,
+      height: 35,
+      borderRadius: 18,
+      backgroundColor: t.textGray + "20",
+      alignItems: "center",
+      justifyContent: "center",
+      zIndex: 1,
+    },
+    timelineIconDone: {
+      backgroundColor: t.primary,
+    },
+    timelineIconActive: {
+      borderWidth: 3,
+      borderColor: t.primary + "45",
+    },
+    timelineLine: {
+      width: 2,
+      flex: 1,
+      backgroundColor: t.textGray + "30",
+      marginVertical: 3,
+    },
+    timelineLineDone: {
+      backgroundColor: t.primary,
+    },
+    timelineText: {
+      flex: 1,
+      paddingLeft: 13,
+      paddingTop: 2,
+      paddingBottom: 16,
+    },
+    timelineLabel: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: t.textGray,
+    },
+    timelineLabelDone: {
+      color: t.textDark,
+    },
+    timelineDescription: {
+      fontSize: 11,
+      color: t.textGray,
+      lineHeight: 17,
+      marginTop: 4,
+    },
+    currentStatus: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      marginTop: 7,
+    },
+    currentStatusDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: t.primary,
+    },
+    currentStatusText: {
+      fontSize: 10,
+      fontWeight: "800",
+      color: t.primary,
+    },
+    footerNote: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 9,
+      marginTop: 20,
+      paddingHorizontal: 4,
+    },
+    footerNoteText: {
+      flex: 1,
+      fontSize: 11,
+      color: t.textGray,
+      lineHeight: 17,
+    },
+    primaryButton: {
+      backgroundColor: t.primary,
+      borderRadius: 11,
+      paddingHorizontal: 24,
+      paddingVertical: 13,
+    },
+    primaryButtonText: {
+      color: "#FFFFFF",
+      fontSize: 14,
+      fontWeight: "800",
+    },
   });
 }
