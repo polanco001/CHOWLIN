@@ -1,3 +1,4 @@
+
 import {
   IsEnum,
   IsInt,
@@ -8,6 +9,7 @@ import {
 
 export enum PaymentProvider {
   FLUTTERWAVE = 'flutterwave',
+  BACHS = 'bash',
 }
 
 export enum PaymentMethod {

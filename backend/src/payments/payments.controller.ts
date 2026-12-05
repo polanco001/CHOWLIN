@@ -12,6 +12,8 @@ import {
   Req,
 } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
 import type { AuthUser } from '../auth/auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { InitializePaymentDto } from './payments.dto';
@@ -63,13 +65,36 @@ export class PaymentsController {
   @Public()
   @SkipThrottle()
   @HttpCode(HttpStatus.OK)
-  webhook(
+  flutterwaveWebhook(
     @Headers('verif-hash') hash: string,
     @Body() payload: any,
   ) {
     return this.paymentsService.handleFlutterwaveWebhook(
       hash,
       payload,
+    );
+  }
+
+  @Post('webhook/bachs')
+  @Public()
+  @SkipThrottle()
+  @HttpCode(HttpStatus.OK)
+  bachsWebhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Headers() headers: Record<
+      string,
+      string | string[] | undefined
+    >,
+  ) {
+    if (!req.rawBody) {
+      throw new Error(
+        'Bachs webhook raw request body is unavailable',
+      );
+    }
+
+    return this.paymentsService.handleBachsWebhook(
+      req.rawBody,
+      headers,
     );
   }
 }

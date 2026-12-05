@@ -1,3 +1,4 @@
+
 import {
   BadRequestException,
   ConflictException,
@@ -10,25 +11,95 @@ import {
 import { randomUUID } from 'crypto';
 import { SupabaseService } from '../supabase/supabase.service';
 import { FlutterwaveProvider } from './providers/flutterwave.provider';
+import { BachsProvider } from './providers/bachs.provider';
 import { InitializePaymentDto } from './payments.dto';
-import { PaymentSession } from './providers/payment-provider.interface';
+import {
+  IPaymentProvider,
+  PaymentSession,
+  VerifiedPayment,
+} from './providers/payment-provider.interface';
 
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
 
-  private readonly webhookProvider = 'flutterwave';
   private readonly webhookRecoveryMinutes = 5;
   private readonly checkoutMethod = 'hosted_checkout';
+  private readonly supportedProviders = ['flutterwave', 'bash'];
 
   constructor(
     private readonly supabase: SupabaseService,
     private readonly flutterwave: FlutterwaveProvider,
+    private readonly bachs: BachsProvider,
   ) {}
+
+  private getProvider(provider: string): IPaymentProvider {
+    if (provider === 'flutterwave') {
+      return this.flutterwave;
+    }
+
+    if (provider === 'bash') {
+      return this.bachs;
+    }
+
+    throw new BadRequestException('Unsupported payment provider');
+  }
+
+  /**
+   * Check the database before creating a NEW checkout.
+   *
+   * Existing attempts are restored before this check so disabling a
+   * provider does not strand a customer who already has a checkout.
+   *
+   * Webhooks and reconciliation are deliberately not blocked by this
+   * setting because existing payments must still be allowed to settle.
+   */
+  private async assertProviderEnabled(provider: string): Promise<void> {
+    const { data, error } = await this.supabase.admin
+      .from('payment_providers')
+      .select('code, is_active')
+      .eq('code', provider)
+      .maybeSingle();
+
+    if (error) {
+      this.logger.error(
+        `Payment provider availability lookup failed for ${provider}: ${error.message}`,
+      );
+
+      throw new InternalServerErrorException(
+        'Could not verify payment provider availability',
+      );
+    }
+
+    if (!data || data.is_active !== true) {
+      throw new ServiceUnavailableException(
+        'This payment provider is currently unavailable',
+      );
+    }
+  }
+
+  /**
+   * Unknown and pending verification results must not be treated as
+   * definitive failures. Webhook delivery should be retried for them.
+   */
+  private isVerificationUnresolved(
+    verification: VerifiedPayment,
+  ): boolean {
+    if (verification.isSuccessful) {
+      return false;
+    }
+
+    return (
+      verification.outcome === 'unknown' ||
+      verification.outcome === 'pending' ||
+      verification.retryable
+    );
+  }
 
   private formatSessionResponse(
     session: PaymentSession,
     reference: string,
+    provider: string,
   ) {
     if (
       session.method !== 'hosted_checkout' ||
@@ -36,7 +107,7 @@ export class PaymentsService {
       !session.checkoutUrl.startsWith('https://')
     ) {
       throw new InternalServerErrorException(
-        'Flutterwave returned an invalid checkout session',
+        `${provider} returned an invalid hosted checkout session`,
       );
     }
 
@@ -67,7 +138,7 @@ export class PaymentsService {
       .from('payment_attempts')
       .select('*')
       .eq('order_id', orderId)
-      .eq('provider', this.webhookProvider)
+      .in('provider', this.supportedProviders)
       .in('status', ['initialized', 'pending'])
       .maybeSingle();
 
@@ -89,7 +160,7 @@ export class PaymentsService {
       .from('payment_attempts')
       .select('*')
       .eq('user_id', userId)
-      .eq('provider', this.webhookProvider)
+      .in('provider', this.supportedProviders)
       .is('order_id', null)
       .in('status', ['initialized', 'pending'])
       .maybeSingle();
@@ -197,9 +268,11 @@ export class PaymentsService {
   ) {
     if (dto.method !== this.checkoutMethod) {
       throw new BadRequestException(
-        'Only Flutterwave hosted checkout is supported',
+        'Only hosted checkout is supported',
       );
     }
+
+    const provider = this.getProvider(dto.provider);
 
     const { data: user, error: userError } =
       await this.supabase.admin.auth.admin.getUserById(userId);
@@ -319,9 +392,8 @@ export class PaymentsService {
     }
 
     if (dto.orderId) {
-      const activeOrderAttempt = await this.findActiveOrderAttempt(
-        dto.orderId,
-      );
+      const activeOrderAttempt =
+        await this.findActiveOrderAttempt(dto.orderId);
 
       if (activeOrderAttempt) {
         return this.restoreActiveOrderAttempt(
@@ -344,9 +416,13 @@ export class PaymentsService {
       }
     }
 
+    // Only new payment attempts are subject to the provider's active flag.
+    // Existing attempts above remain restorable if a provider is disabled.
+    await this.assertProviderEnabled(dto.provider);
+
     const reference = `CHW-${randomUUID()}`;
 
-    // Save the attempt before contacting Flutterwave.
+    // Save the attempt before contacting the provider.
     const { data: attempt, error: insertError } =
       await this.supabase.admin
         .from('payment_attempts')
@@ -393,9 +469,8 @@ export class PaymentsService {
         }
 
         if (dto.orderId) {
-          const activeOrderAttempt = await this.findActiveOrderAttempt(
-            dto.orderId,
-          );
+          const activeOrderAttempt =
+            await this.findActiveOrderAttempt(dto.orderId);
 
           if (activeOrderAttempt) {
             return this.restoreActiveOrderAttempt(
@@ -420,7 +495,9 @@ export class PaymentsService {
       }
 
       this.logger.error(
-        `Payment attempt creation failed: ${insertError?.message ?? 'No attempt row returned'}`,
+        `Payment attempt creation failed: ${
+          insertError?.message ?? 'No attempt row returned'
+        }`,
       );
 
       throw new InternalServerErrorException(
@@ -431,12 +508,13 @@ export class PaymentsService {
     let session: PaymentSession;
 
     try {
-      session = await this.flutterwave.createPayment({
+      session = await provider.createPayment({
         reference,
         amountKobo,
         email: user.user.email,
         redirectUrl: 'chowlin://payment-callback',
         method: 'hosted_checkout',
+        idempotencyKey: dto.idempotencyKey,
       });
 
       if (
@@ -445,7 +523,7 @@ export class PaymentsService {
         !session.checkoutUrl.startsWith('https://')
       ) {
         throw new InternalServerErrorException(
-          'Flutterwave returned an invalid hosted checkout session',
+          `${dto.provider} returned an invalid hosted checkout session`,
         );
       }
     } catch (error) {
@@ -484,6 +562,8 @@ export class PaymentsService {
         .from('payment_attempts')
         .update({
           checkout_url: session.checkoutUrl,
+          provider_reference: session.providerReference ?? null,
+          checkout_expires_at: session.checkoutExpiresAt ?? null,
           status: 'pending',
           updated_at: new Date().toISOString(),
         })
@@ -495,7 +575,8 @@ export class PaymentsService {
     if (updateError || !updatedAttempt) {
       this.logger.error(
         `Payment session save failed: ${
-          updateError?.message ?? 'Attempt status changed before session was saved'
+          updateError?.message ??
+          'Attempt status changed before session was saved'
         }`,
       );
 
@@ -504,7 +585,11 @@ export class PaymentsService {
       );
     }
 
-    return this.formatSessionResponse(session, reference);
+    return this.formatSessionResponse(
+      session,
+      reference,
+      dto.provider,
+    );
   }
 
   async getPaymentStatus(
@@ -526,10 +611,10 @@ export class PaymentsService {
       await this.supabase.admin
         .from('payment_attempts')
         .select(
-          'reference, order_id, amount_kobo, method, status, created_at, updated_at',
+          'reference, order_id, amount_kobo, method, status, created_at, updated_at, provider',
         )
         .eq('user_id', userId)
-        .eq('provider', this.webhookProvider)
+        .in('provider', this.supportedProviders)
         .eq('reference', normalizedReference)
         .maybeSingle();
 
@@ -567,6 +652,7 @@ export class PaymentsService {
       orderId: attempt.order_id,
       amountKobo: attempt.amount_kobo,
       method: attempt.method,
+      provider: attempt.provider,
       createdAt: attempt.created_at,
       updatedAt: attempt.updated_at,
     };
@@ -580,7 +666,7 @@ export class PaymentsService {
       .from('payment_attempts')
       .select('*')
       .eq('user_id', userId)
-      .eq('provider', this.webhookProvider)
+      .in('provider', this.supportedProviders)
       .in('status', ['initialized', 'pending'])
       .order('created_at', { ascending: false })
       .limit(1);
@@ -615,6 +701,7 @@ export class PaymentsService {
         status: 'initialized' as const,
         reference: attempt.reference,
         method: attempt.method,
+        provider: attempt.provider,
         message:
           'Payment initialization is unresolved. Do not start another payment attempt.',
       };
@@ -631,6 +718,7 @@ export class PaymentsService {
         status: 'unresolved' as const,
         reference: attempt.reference,
         method: attempt.method,
+        provider: attempt.provider,
         message:
           'The payment session could not be restored. Do not create another payment attempt.',
       };
@@ -643,6 +731,7 @@ export class PaymentsService {
   }
 
   private async claimWebhookEvent(
+    provider: string,
     eventId: string,
   ): Promise<string | null> {
     const now = new Date();
@@ -659,7 +748,7 @@ export class PaymentsService {
         processing_started_at: now.toISOString(),
         processing_token: processingToken,
       })
-      .eq('provider', this.webhookProvider)
+      .eq('provider', provider)
       .eq('event_id', eventId)
       .eq('processed', false)
       .or(
@@ -682,6 +771,7 @@ export class PaymentsService {
   }
 
   private async releaseWebhookClaim(
+    provider: string,
     eventId: string,
     processingToken: string,
   ): Promise<void> {
@@ -691,7 +781,7 @@ export class PaymentsService {
         processing_started_at: null,
         processing_token: null,
       })
-      .eq('provider', this.webhookProvider)
+      .eq('provider', provider)
       .eq('event_id', eventId)
       .eq('processed', false)
       .eq('processing_token', processingToken);
@@ -704,6 +794,7 @@ export class PaymentsService {
   }
 
   private async completeWebhookEvent(
+    provider: string,
     eventId: string,
     processingToken: string,
   ): Promise<void> {
@@ -714,7 +805,7 @@ export class PaymentsService {
         processing_started_at: null,
         processing_token: null,
       })
-      .eq('provider', this.webhookProvider)
+      .eq('provider', provider)
       .eq('event_id', eventId)
       .eq('processed', false)
       .eq('processing_token', processingToken)
@@ -738,13 +829,17 @@ export class PaymentsService {
     signature: string,
     payload: Record<string, any>,
   ) {
+    const webhookProvider = 'flutterwave';
+
     if (
       !this.flutterwave.verifyWebhookSignature(
         payload,
         signature,
       )
     ) {
-      this.logger.warn('Invalid Flutterwave webhook signature');
+      this.logger.warn(
+        'Invalid Flutterwave webhook signature',
+      );
 
       return { status: 'ignored' };
     }
@@ -762,7 +857,7 @@ export class PaymentsService {
 
     if (!eventId) {
       this.logger.warn(
-        'Webhook received without an event ID',
+        'Flutterwave webhook received without an event ID',
       );
 
       return { status: 'ignored' };
@@ -772,7 +867,7 @@ export class PaymentsService {
       await this.supabase.admin
         .from('payment_webhook_events')
         .insert({
-          provider: this.webhookProvider,
+          provider: webhookProvider,
           event_id: eventId,
           payload,
           processed: false,
@@ -783,7 +878,7 @@ export class PaymentsService {
       insertError.code !== '23505'
     ) {
       this.logger.error(
-        `Webhook save failed: ${insertError.message}`,
+        `Flutterwave webhook save failed: ${insertError.message}`,
       );
 
       throw new InternalServerErrorException(
@@ -792,14 +887,17 @@ export class PaymentsService {
     }
 
     const processingToken =
-      await this.claimWebhookEvent(eventId);
+      await this.claimWebhookEvent(
+        webhookProvider,
+        eventId,
+      );
 
     if (!processingToken) {
       const { data: existing, error: lookupError } =
         await this.supabase.admin
           .from('payment_webhook_events')
           .select('processed')
-          .eq('provider', this.webhookProvider)
+          .eq('provider', webhookProvider)
           .eq('event_id', eventId)
           .maybeSingle();
 
@@ -822,10 +920,11 @@ export class PaymentsService {
       if (payload?.data?.status === 'successful') {
         if (!payload?.data?.id) {
           this.logger.warn(
-            'Successful webhook without a transaction ID',
+            'Successful Flutterwave webhook without a transaction ID',
           );
 
           await this.completeWebhookEvent(
+            webhookProvider,
             eventId,
             processingToken,
           );
@@ -839,21 +938,22 @@ export class PaymentsService {
           );
 
         if (!verification.isSuccessful) {
-          if (verification.retryable) {
+          if (this.isVerificationUnresolved(verification)) {
             this.logger.warn(
-              `Temporary verification failure for webhook ${eventId}: ${verification.reason}`,
+              `Unresolved Flutterwave verification for webhook ${eventId}: ${verification.reason}`,
             );
 
             throw new ServiceUnavailableException(
-              'Payment verification is temporarily unavailable',
+              'Flutterwave payment verification is pending or inconclusive. Retry webhook processing.',
             );
           }
 
           this.logger.error(
-            `Permanent verification failure for webhook ${eventId}: ${verification.reason}`,
+            `Flutterwave verification rejected webhook ${eventId}: ${verification.reason}`,
           );
 
           await this.completeWebhookEvent(
+            webhookProvider,
             eventId,
             processingToken,
           );
@@ -877,10 +977,11 @@ export class PaymentsService {
         if (error) {
           if (error.code === 'P0001') {
             this.logger.error(
-              `Payment ${verification.reference} rejected: ${error.message}`,
+              `Flutterwave payment ${verification.reference} rejected: ${error.message}`,
             );
 
             await this.completeWebhookEvent(
+              webhookProvider,
               eventId,
               processingToken,
             );
@@ -889,7 +990,7 @@ export class PaymentsService {
           }
 
           this.logger.error(
-            `confirm_payment failed: ${error.message}`,
+            `Flutterwave confirm_payment failed: ${error.message}`,
           );
 
           throw new InternalServerErrorException(
@@ -898,13 +999,14 @@ export class PaymentsService {
         }
 
         this.logger.log(
-          `Payment ${verification.reference}: ${
+          `Flutterwave payment ${verification.reference}: ${
             (data as { status?: string })?.status
           }`,
         );
       }
 
       await this.completeWebhookEvent(
+        webhookProvider,
         eventId,
         processingToken,
       );
@@ -912,6 +1014,227 @@ export class PaymentsService {
       return { status: 'success' };
     } catch (error) {
       await this.releaseWebhookClaim(
+        webhookProvider,
+        eventId,
+        processingToken,
+      );
+
+      throw error;
+    }
+  }
+
+  async handleBachsWebhook(
+    rawBody: string | Uint8Array,
+    headers: Record<string, string | string[] | undefined>,
+  ) {
+    const webhookProvider = 'bash';
+
+    if (!rawBody || rawBody.length === 0) {
+      throw new BadRequestException(
+        'Bachs webhook raw request body is missing',
+      );
+    }
+
+    let event: ReturnType<BachsProvider['constructWebhookEvent']>;
+
+    try {
+      // The official SDK verifies the signature using the exact raw body.
+      // Do not parse and re-serialize the body before this call.
+      event = this.bachs.constructWebhookEvent(
+        rawBody,
+        headers,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Bachs webhook signature verification failed: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+      );
+
+      return { status: 'ignored' };
+    }
+
+    if (
+      !event ||
+      typeof event.id !== 'string' ||
+      !event.id.trim()
+    ) {
+      this.logger.warn(
+        'Bachs webhook received without a valid event ID',
+      );
+
+      return { status: 'ignored' };
+    }
+
+    const eventId = event.id;
+
+    const { error: insertError } =
+      await this.supabase.admin
+        .from('payment_webhook_events')
+        .insert({
+          provider: webhookProvider,
+          event_id: eventId,
+          payload: event,
+          processed: false,
+        });
+
+    if (
+      insertError &&
+      insertError.code !== '23505'
+    ) {
+      this.logger.error(
+        `Bachs webhook save failed: ${insertError.message}`,
+      );
+
+      throw new InternalServerErrorException(
+        'Could not record Bachs webhook',
+      );
+    }
+
+    const processingToken =
+      await this.claimWebhookEvent(
+        webhookProvider,
+        eventId,
+      );
+
+    if (!processingToken) {
+      const { data: existing, error: lookupError } =
+        await this.supabase.admin
+          .from('payment_webhook_events')
+          .select('processed')
+          .eq('provider', webhookProvider)
+          .eq('event_id', eventId)
+          .maybeSingle();
+
+      if (lookupError) {
+        throw new InternalServerErrorException(
+          'Could not check Bachs webhook status',
+        );
+      }
+
+      if (existing?.processed) {
+        return { status: 'already_processed' };
+      }
+
+      throw new ServiceUnavailableException(
+        'Bachs webhook event is currently being processed',
+      );
+    }
+
+    try {
+      // Only collection.succeeded can trigger payment confirmation.
+      // checkout.completed alone is not proof that money was collected.
+      if (event.type !== 'collection.succeeded') {
+        await this.completeWebhookEvent(
+          webhookProvider,
+          eventId,
+          processingToken,
+        );
+
+        return { status: 'acknowledged' };
+      }
+
+      const checkoutId =
+        typeof event.data?.checkout_id === 'string'
+          ? event.data.checkout_id
+          : '';
+
+      if (!checkoutId) {
+        this.logger.warn(
+          `Bachs collection.succeeded event ${eventId} has no checkout_id`,
+        );
+
+        await this.completeWebhookEvent(
+          webhookProvider,
+          eventId,
+          processingToken,
+        );
+
+        return { status: 'ignored' };
+      }
+
+      // Verify directly with Bachs. Never trust the webhook payload
+      // or browser redirect as proof of payment.
+      const verification =
+        await this.bachs.verifyPayment(checkoutId);
+
+      if (!verification.isSuccessful) {
+        if (this.isVerificationUnresolved(verification)) {
+          this.logger.warn(
+            `Unresolved Bachs verification for webhook ${eventId}: ${verification.reason}`,
+          );
+
+          throw new ServiceUnavailableException(
+            'Bachs payment verification is pending or inconclusive. Retry webhook processing.',
+          );
+        }
+
+        this.logger.error(
+          `Bachs verification rejected webhook ${eventId}: ${verification.reason}`,
+        );
+
+        await this.completeWebhookEvent(
+          webhookProvider,
+          eventId,
+          processingToken,
+        );
+
+        return { status: 'rejected' };
+      }
+
+      const { data, error } =
+        await this.supabase.admin.rpc(
+          'confirm_payment',
+          {
+            p_reference: verification.reference,
+            p_provider_reference:
+              verification.providerReference,
+            p_amount_kobo: verification.amountKobo,
+            p_currency: verification.currency,
+            p_method: verification.method,
+          },
+        );
+
+      if (error) {
+        if (error.code === 'P0001') {
+          this.logger.error(
+            `Bachs payment ${verification.reference} rejected: ${error.message}`,
+          );
+
+          await this.completeWebhookEvent(
+            webhookProvider,
+            eventId,
+            processingToken,
+          );
+
+          return { status: 'rejected' };
+        }
+
+        this.logger.error(
+          `Bachs confirm_payment failed: ${error.message}`,
+        );
+
+        throw new InternalServerErrorException(
+          'Could not confirm Bachs payment',
+        );
+      }
+
+      this.logger.log(
+        `Bachs payment ${verification.reference}: ${
+          (data as { status?: string })?.status
+        }`,
+      );
+
+      await this.completeWebhookEvent(
+        webhookProvider,
+        eventId,
+        processingToken,
+      );
+
+      return { status: 'success' };
+    } catch (error) {
+      await this.releaseWebhookClaim(
+        webhookProvider,
         eventId,
         processingToken,
       );

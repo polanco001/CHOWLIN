@@ -17,8 +17,6 @@ export class FlutterwaveProvider implements IPaymentProvider {
   private readonly secretKey: string;
   private readonly webhookHash: string;
 
-  // Chowlin permits exactly five hosted checkout methods.
-  // account, NQR and eNaira are deliberately excluded.
   private readonly paymentOptions =
     'card, banktransfer, ussd, opay, internetbanking';
 
@@ -49,7 +47,10 @@ export class FlutterwaveProvider implements IPaymentProvider {
       throw new Error('Unsupported Flutterwave checkout method');
     }
 
-    if (!Number.isSafeInteger(input.amountKobo) || input.amountKobo < 100) {
+    if (
+      !Number.isSafeInteger(input.amountKobo) ||
+      input.amountKobo < 100
+    ) {
       throw new Error('Invalid payment amount');
     }
 
@@ -103,6 +104,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Invalid Flutterwave transaction ID',
       };
     }
@@ -126,6 +128,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: true,
+        outcome: 'unknown',
         reason: 'Unable to verify Flutterwave transaction',
       };
     }
@@ -138,6 +141,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Payment reference is required',
       };
     }
@@ -169,6 +173,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: true,
+        outcome: 'unknown',
         reason: 'Unable to verify Flutterwave payment reference',
       };
     }
@@ -205,6 +210,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: true,
+        outcome: 'unknown',
         reason:
           response?.message || 'Flutterwave verification was unsuccessful',
       };
@@ -217,10 +223,33 @@ export class FlutterwaveProvider implements IPaymentProvider {
     ).toLowerCase();
 
     if (transactionStatus !== 'successful') {
+      if (transactionStatus === 'pending') {
+        return {
+          isSuccessful: false,
+          retryable: true,
+          outcome: 'pending',
+          reason: 'Flutterwave transaction is still pending',
+        };
+      }
+
+      if (
+        transactionStatus === 'failed' ||
+        transactionStatus === 'cancelled' ||
+        transactionStatus === 'canceled'
+      ) {
+        return {
+          isSuccessful: false,
+          retryable: false,
+          outcome: 'terminal',
+          reason: `Flutterwave transaction is ${transactionStatus}`,
+        };
+      }
+
       return {
         isSuccessful: false,
-        retryable: transactionStatus === 'pending',
-        reason: `Flutterwave transaction status is ${transactionStatus || 'unknown'}`,
+        retryable: true,
+        outcome: 'unknown',
+        reason: `Flutterwave returned an unrecognized transaction status: ${transactionStatus || 'empty'}`,
       };
     }
 
@@ -236,6 +265,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Flutterwave transaction ID does not match',
       };
     }
@@ -246,6 +276,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Flutterwave payment reference is missing',
       };
     }
@@ -254,6 +285,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Flutterwave payment reference does not match',
       };
     }
@@ -266,6 +298,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Flutterwave transaction currency is not NGN',
       };
     }
@@ -276,6 +309,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Flutterwave transaction amount is invalid',
       };
     }
@@ -290,6 +324,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
       return {
         isSuccessful: false,
         retryable: false,
+        outcome: 'unknown',
         reason: 'Flutterwave payment method is not supported by Chowlin',
       };
     }
