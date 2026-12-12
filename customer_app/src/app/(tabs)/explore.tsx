@@ -114,6 +114,20 @@ export default function ExploreScreen() {
     );
   }, [items, q, hasQuery]);
 
+  // With no search typed, the screen lists every vendor grouped by zone,
+  // so it is useful before the person has typed anything.
+  const vendorsByZone = useMemo(() => {
+    const groups = new Map<string, Vendor[]>();
+
+    for (const vendor of vendors) {
+      const list = groups.get(vendor.zone) ?? [];
+      list.push(vendor);
+      groups.set(vendor.zone, list);
+    }
+
+    return Array.from(groups.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [vendors]);
+
   const getQty = (id: string): number => {
     return cart.find((cartItem) => cartItem.id === id)?.quantity ?? 0;
   };
@@ -132,15 +146,15 @@ export default function ExploreScreen() {
 
     if (!result.ok) {
       Alert.alert(
-        "Different Vendor",
-        "Your cart contains items from another vendor. Clear the cart to order from this vendor?",
+        "Start a new cart?",
+        `Your cart has items from another vendor. Clear it to order from ${payload.vendor}?`,
         [
           {
-            text: "Cancel",
+            text: "Keep cart",
             style: "cancel",
           },
           {
-            text: "Clear Cart",
+            text: "Clear and add",
             style: "destructive",
             onPress: () => {
               clearCart();
@@ -155,6 +169,168 @@ export default function ExploreScreen() {
   const selectedVendor =
     vendors.find((vendor) => vendor._id === selectedVendorId) ?? null;
 
+  const renderSectionHeader = (label: string, count?: number) => (
+    <View style={styles.sectionHeader}>
+      <Text style={styles.sectionTitle}>{label}</Text>
+      {count !== undefined ? (
+        <Text style={styles.sectionCount}>{count}</Text>
+      ) : null}
+    </View>
+  );
+
+  const renderVendor = (vendor: Vendor, showZone: boolean) => {
+    const meta = [
+      ...(showZone ? [vendor.zone] : []),
+      ...(vendor.tags ?? []).slice(0, 2),
+    ].join(", ");
+
+    return (
+      <Pressable
+        key={vendor._id}
+        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+        onPress={() => setSelectedVendorId(vendor._id)}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${vendor.name}`}
+      >
+        <Image
+          source={{ uri: resolveUrl(vendor.image) }}
+          style={styles.thumb}
+        />
+
+        <View style={styles.rowInfo}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {vendor.name}
+          </Text>
+
+          {meta ? (
+            <Text style={styles.rowMeta} numberOfLines={1}>
+              {meta}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  };
+
+  const renderDish = (item: MenuItem) => {
+    const quantity = getQty(item._id);
+
+    return (
+      <View key={item._id} style={styles.row}>
+        <Image source={{ uri: resolveUrl(item.image) }} style={styles.thumb} />
+
+        <View style={styles.rowInfo}>
+          <Text style={styles.rowTitle} numberOfLines={2}>
+            {item.name}
+          </Text>
+
+          {item.vendorName ? (
+            <Text style={styles.rowMeta} numberOfLines={1}>
+              {item.vendorName}
+            </Text>
+          ) : null}
+
+          <Text style={styles.price}>₦{item.price.toLocaleString()}</Text>
+        </View>
+
+        {quantity === 0 ? (
+          <Pressable
+            style={({ pressed }) => [
+              styles.addBtn,
+              pressed && styles.rowPressed,
+            ]}
+            onPress={() => handleAddDish(item)}
+            accessibilityRole="button"
+            accessibilityLabel={`Add ${item.name} to cart`}
+          >
+            <Text style={styles.addBtnText}>Add</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.stepper}>
+            <Pressable
+              style={styles.stepBtn}
+              onPress={() => updateQuantity(item._id, -1)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove one ${item.name}`}
+            >
+              <Ionicons name="remove" size={16} color={theme.primary} />
+            </Pressable>
+
+            <Text style={styles.quantityText}>{quantity}</Text>
+
+            <Pressable
+              style={styles.stepBtn}
+              onPress={() => handleAddDish(item)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`Add one more ${item.name}`}
+            >
+              <Ionicons name="add" size={16} color={theme.primary} />
+            </Pressable>
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const renderBody = () => {
+    if (loading) {
+      return <ActivityIndicator style={styles.loader} color={theme.primary} />;
+    }
+
+    if (!hasQuery) {
+      if (vendorsByZone.length === 0) {
+        return (
+          <View style={styles.emptyWrap}>
+            <Text style={styles.emptyTitle}>No vendors open yet</Text>
+            <Text style={styles.emptyBody}>
+              Check back soon. Vendors show up here once they're verified.
+            </Text>
+          </View>
+        );
+      }
+
+      return vendorsByZone.map(([zone, zoneVendors]) => (
+        <View key={zone} style={styles.section}>
+          {renderSectionHeader(zone, zoneVendors.length)}
+          {zoneVendors.map((vendor) => renderVendor(vendor, false))}
+        </View>
+      ));
+    }
+
+    if (filteredVendors.length === 0 && filteredDishes.length === 0) {
+      return (
+        <View style={styles.emptyWrap}>
+          <Text style={styles.emptyTitle}>
+            Nothing matches "{query.trim()}"
+          </Text>
+          <Text style={styles.emptyBody}>
+            Check the spelling, or try a vendor name or zone.
+          </Text>
+        </View>
+      );
+    }
+
+    return (
+      <>
+        {filteredVendors.length > 0 && (
+          <View style={styles.section}>
+            {renderSectionHeader("Vendors", filteredVendors.length)}
+            {filteredVendors.map((vendor) => renderVendor(vendor, true))}
+          </View>
+        )}
+
+        {filteredDishes.length > 0 && (
+          <View style={styles.section}>
+            {renderSectionHeader("Dishes", filteredDishes.length)}
+            {filteredDishes.map(renderDish)}
+          </View>
+        )}
+      </>
+    );
+  };
+
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <View style={styles.header}>
@@ -165,144 +341,35 @@ export default function ExploreScreen() {
 
           <TextInput
             style={styles.searchInput}
-            placeholder="Search food, vendors..."
+            placeholder="Search dishes, vendors or zones"
             placeholderTextColor={theme.textLight}
             value={query}
             onChangeText={setQuery}
             autoCapitalize="none"
+            autoCorrect={false}
             returnKeyType="search"
+            accessibilityLabel="Search dishes, vendors or zones"
           />
+
+          {query.length > 0 && (
+            <Pressable
+              onPress={() => setQuery("")}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+            >
+              <Ionicons name="close-circle" size={18} color={theme.textLight} />
+            </Pressable>
+          )}
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollBody}>
-        {loading ? (
-          <ActivityIndicator size="large" color={theme.primary} />
-        ) : !hasQuery ? (
-          <View style={styles.emptyWrap}>
-            <Text style={styles.emptyTitle}>What are you craving?</Text>
-            <Text style={styles.emptySubtitle}>
-              Search for a meal or vendor.
-            </Text>
-          </View>
-        ) : (
-          <>
-            {filteredVendors.length > 0 && (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>VENDORS</Text>
-
-                {filteredVendors.map((vendor) => (
-                  <Pressable
-                    key={vendor._id}
-                    style={styles.vendorRow}
-                    onPress={() => setSelectedVendorId(vendor._id)}
-                  >
-                    <Image
-                      source={{ uri: resolveUrl(vendor.image) }}
-                      style={styles.vendorThumb}
-                    />
-
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.vendorName}>{vendor.name}</Text>
-
-                      <Text style={styles.vendorMeta}>{vendor.zone}</Text>
-                    </View>
-
-                    <Ionicons
-                      name="chevron-forward"
-                      size={18}
-                      color={theme.textLight}
-                    />
-                  </Pressable>
-                ))}
-              </View>
-            )}
-
-            {filteredDishes.length > 0 && (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>DISHES</Text>
-
-                {filteredDishes.map((item) => {
-                  const quantity = getQty(item._id);
-
-                  return (
-                    <View key={item._id} style={styles.dishRow}>
-                      <Image
-                        source={{ uri: resolveUrl(item.image) }}
-                        style={styles.dishThumb}
-                      />
-
-                      <View style={styles.dishInfo}>
-                        <Text style={styles.dishName}>{item.name}</Text>
-
-                        {item.vendorName ? (
-                          <Text style={styles.dishVendor}>
-                            {item.vendorName}
-                          </Text>
-                        ) : null}
-
-                        <Text style={styles.dishPrice}>
-                          ₦{item.price.toLocaleString()}
-                        </Text>
-                      </View>
-
-                      {quantity === 0 ? (
-                        <Pressable
-                          style={styles.addBtn}
-                          onPress={() => handleAddDish(item)}
-                        >
-                          <Ionicons name="add" size={18} color="#FFFFFF" />
-                        </Pressable>
-                      ) : (
-                        <View style={styles.qtyRow}>
-                          <Pressable
-                            onPress={() => updateQuantity(item._id, -1)}
-                            hitSlop={8}
-                          >
-                            <Ionicons
-                              name="remove"
-                              size={16}
-                              color={theme.primary}
-                            />
-                          </Pressable>
-
-                          <Text style={styles.quantityText}>{quantity}</Text>
-
-                          <Pressable
-                            onPress={() => handleAddDish(item)}
-                            hitSlop={8}
-                          >
-                            <Ionicons
-                              name="add"
-                              size={16}
-                              color={theme.primary}
-                            />
-                          </Pressable>
-                        </View>
-                      )}
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-
-            {filteredVendors.length === 0 && filteredDishes.length === 0 && (
-              <View style={styles.emptyWrap}>
-                <Ionicons
-                  name="search-outline"
-                  size={34}
-                  color={theme.textLight}
-                />
-
-                <Text style={styles.emptyTitle}>No results found</Text>
-
-                <Text style={styles.emptySubtitle}>
-                  Try another food or vendor name.
-                </Text>
-              </View>
-            )}
-          </>
-        )}
+      <ScrollView
+        contentContainerStyle={styles.scrollBody}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
+        {renderBody()}
       </ScrollView>
 
       <VendorDetailModal
@@ -323,133 +390,146 @@ function createStyles(t: Theme) {
     header: {
       paddingHorizontal: 20,
       paddingTop: 12,
-      paddingBottom: 16,
+      paddingBottom: 12,
     },
     headerTitle: {
-      fontSize: 32,
-      fontWeight: "800",
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 28,
+      letterSpacing: -0.6,
       color: t.textDark,
-      marginBottom: 16,
+      marginBottom: 14,
     },
     searchBar: {
       flexDirection: "row",
       alignItems: "center",
       gap: 10,
-      height: 50,
-      paddingHorizontal: 16,
+      height: 46,
+      paddingHorizontal: 14,
       backgroundColor: t.card,
-      borderRadius: 16,
+      borderRadius: 10,
       borderWidth: 1,
       borderColor: t.border,
     },
     searchInput: {
       flex: 1,
+      fontFamily: "Inter_400Regular",
       fontSize: 15,
       color: t.textDark,
     },
     scrollBody: {
       paddingHorizontal: 20,
-      paddingBottom: 30,
+      paddingBottom: 40,
     },
-    emptyWrap: {
-      alignItems: "center",
-      paddingTop: 60,
-      gap: 10,
-    },
-    emptyTitle: {
-      fontSize: 20,
-      fontWeight: "800",
-      color: t.textDark,
-      textAlign: "center",
-    },
-    emptySubtitle: {
-      fontSize: 14,
-      color: t.textGray,
-      textAlign: "center",
+    loader: {
+      marginTop: 48,
     },
     section: {
-      marginBottom: 24,
-    },
-    sectionTitle: {
-      fontSize: 11,
-      fontWeight: "800",
-      color: t.textGray,
+      marginTop: 12,
       marginBottom: 12,
     },
-    vendorRow: {
+    sectionHeader: {
       flexDirection: "row",
-      alignItems: "center",
-      paddingVertical: 12,
+      alignItems: "baseline",
+      justifyContent: "space-between",
+      paddingBottom: 8,
       borderBottomWidth: 1,
       borderBottomColor: t.hairline,
     },
-    vendorThumb: {
-      width: 60,
-      height: 60,
-      borderRadius: 12,
-      marginRight: 12,
-      backgroundColor: t.border,
-    },
-    vendorName: {
-      fontSize: 16,
-      fontWeight: "700",
+    sectionTitle: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 14,
       color: t.textDark,
     },
-    vendorMeta: {
-      fontSize: 12,
+    sectionCount: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
       color: t.textGray,
-      marginTop: 4,
     },
-    dishRow: {
+    row: {
       flexDirection: "row",
       alignItems: "center",
+      gap: 14,
       paddingVertical: 12,
       borderBottomWidth: 1,
       borderBottomColor: t.hairline,
     },
-    dishThumb: {
-      width: 64,
-      height: 64,
-      borderRadius: 12,
-      marginRight: 12,
+    rowPressed: {
+      opacity: 0.55,
+    },
+    thumb: {
+      width: 56,
+      height: 56,
+      borderRadius: 8,
       backgroundColor: t.border,
     },
-    dishInfo: {
+    rowInfo: {
       flex: 1,
     },
-    dishName: {
-      fontSize: 15,
-      fontWeight: "700",
+    rowTitle: {
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 16,
       color: t.textDark,
     },
-    dishVendor: {
-      fontSize: 12,
+    rowMeta: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
       color: t.textGray,
-      marginTop: 3,
+      marginTop: 2,
     },
-    dishPrice: {
+    price: {
+      fontFamily: "Inter_600SemiBold",
       fontSize: 14,
-      fontWeight: "800",
       color: t.textDark,
-      marginTop: 4,
+      marginTop: 6,
     },
     addBtn: {
-      width: 32,
+      width: 76,
       height: 32,
       borderRadius: 8,
       backgroundColor: t.primary,
-      justifyContent: "center",
       alignItems: "center",
+      justifyContent: "center",
     },
-    qtyRow: {
+    addBtnText: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 13,
+      color: "#FFFFFF",
+    },
+    stepper: {
+      width: 76,
+      height: 32,
       flexDirection: "row",
       alignItems: "center",
-      gap: 12,
-      paddingHorizontal: 8,
+      justifyContent: "space-between",
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: t.primary,
+    },
+    stepBtn: {
+      width: 26,
+      height: 30,
+      alignItems: "center",
+      justifyContent: "center",
     },
     quantityText: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 14,
       color: t.textDark,
-      fontWeight: "700",
+    },
+    emptyWrap: {
+      paddingTop: 56,
+      gap: 6,
+    },
+    emptyTitle: {
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 20,
+      color: t.textDark,
+    },
+    emptyBody: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 14,
+      lineHeight: 20,
+      color: t.textGray,
     },
   });
 }

@@ -7,6 +7,7 @@ import {
   Alert,
   AppState,
   Image,
+  ImageStyle,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { SvgXml } from "react-native-svg";
 
+import BachsWebView from "@/components/BachsWebView";
 import FlutterwaveWebView from "@/components/FlutterwaveWebView";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -26,7 +28,11 @@ import {
 } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 
-type PaymentProvider = "flutterwave" | "chowlin";
+type HostedPaymentProvider = "flutterwave" | "bash";
+type PaymentProvider = HostedPaymentProvider | "chowlin" | "existing";
+type RecoveryResult = "found" | "not_found" | "unknown";
+
+const BACHS_LOGO_URI = "https://bachs.io/brand/bachs-lockup-black.png";
 
 const FLUTTERWAVE_LOGO = `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1013.12 241.26">
@@ -44,7 +50,7 @@ const FLUTTERWAVE_LOGO = `
   <path fill="#009a46" d="M48.23 79.89c0-9.37 2.74-17.37 8.49-23.12l10 10C55.59 77.86 65.31 112.34 97 144.06s66.19 41.43 77.31 30.32l10 10c-18.76 18.76-61.49 5.45-97.26-30.33C62.24 129.23 48.23 101.07 48.23 79.89Z"/>
   <path fill="#ff5805" d="M111.29 193c-9.37 0-17.37-2.74-23.13-8.49l10-10c11.11 11.11 45.59 1.39 77.31-30.32S216.89 78 205.78 66.89l10-10c18.77 18.76 5.45 61.49-30.33 97.26C160.63 179 132.47 193 111.29 193Z"/>
   <path fill="#f5afcb" d="M188.76 139.84c-6.07-17.48-18.47-36.16-34.92-52.6-35.77-35.78-78.5-49.1-97.26-30.33h0c-1.33 1.34-.18 4.65 2.58 7.41s6.07 3.9 7.4 2.57c11.12-11.11 45.6-1.39 77.31 30.33 15 15 26.18 31.75 31.57 47.25 4.72 13.59 4.26 24.55-1.24 30.05h0c-1.34 1.33-.18 4.65 2.57 7.4s6.07 3.91 7.41 2.57c11.61-11.61 13.24-27.49 6.58-46.65Z"/>
-  <path fill="#ff9b00" d="M215.76 56.91c-9.63-9.63-25.49-11.26-44.67-4.59-17.47 6.06-36.16 18.47-52.6 34.91C82.72 123 69.4 165.73 88.16 184.5h0c1.34 1.33 4.65.18 7.41-2.57s3.91-6.07 2.57-7.41C87 163.41 96.75 128.93 128.47 97.21c15-15 31.75-26.18 47.25-31.57 13.59-4.71 24.55-4.26 30.06 1.24h0c1.33 1.33 4.65.18 7.4-2.58s3.91-6.06 2.58-7.39Z"/>
+  <path fill="#ff9b00" d="M215.76 56.91c-9.63-9.63-25.49-11.26-44.67-4.59-17.47 6.06-36.16 18.47-52.6 34.91C82.72 123 69.4 165.73 88.16 184.5h0c1.34 1.33 4.65.18 7.41-2.57s3.91-6.07 2.57-7.41C87 163.41 96.75 128.93 128.47 97.21c15-15 31.75-26.18 47.25-31.57 13.59-4.71 24.55-4.26 30.06 1.24h0c1.33 1.33 4.65 4.65 7.4 2.58s3.91-6.06 2.58-7.39Z"/>
 </svg>
 `;
 
@@ -59,7 +65,6 @@ const PAID_STATUSES = [
 ];
 
 const TERMINAL_STATUSES = ["expired_refunded", "cancelled"];
-
 const POLL_INTERVAL = 5000;
 const MAX_POLL_ATTEMPTS = 30;
 
@@ -102,8 +107,18 @@ export default function PaymentScreen() {
   const verificationRunning = useRef(false);
   const navigatedToTracking = useRef(false);
   const screenFocused = useRef(true);
+  const checkoutReturnHandled = useRef(false);
 
   const amountKobo = order?.total_kobo ?? 0;
+
+  const providerName =
+    provider === "flutterwave"
+      ? "Flutterwave"
+      : provider === "bash"
+        ? "Bachs"
+        : provider === "chowlin"
+          ? "Chowlin Credit"
+          : "existing payment provider";
 
   const goToTracking = useCallback(() => {
     if (!orderId || navigatedToTracking.current) return;
@@ -131,6 +146,7 @@ export default function PaymentScreen() {
       if (TERMINAL_STATUSES.includes(updatedOrder.status)) {
         setActivePaymentSession(false);
         setShowCheckout(false);
+        setCheckoutUrl("");
         setError("This order is no longer payable.");
         setConfirmationMessage("");
         return "terminal";
@@ -155,6 +171,8 @@ export default function PaymentScreen() {
             if (paymentResult.data.status === "failed") {
               setActivePaymentSession(false);
               setShowCheckout(false);
+              setCheckoutUrl("");
+              setPaymentReference("");
               idempotencyKey.current = Crypto.randomUUID();
               setError(
                 "The payment was not completed. You can start another payment.",
@@ -277,29 +295,78 @@ export default function PaymentScreen() {
   );
 
   const handleCheckoutReturn = useCallback(async () => {
-    if (!token || !orderId || navigatedToTracking.current) return;
+    if (
+      !token ||
+      !orderId ||
+      navigatedToTracking.current ||
+      checkoutReturnHandled.current
+    ) {
+      return;
+    }
 
+    checkoutReturnHandled.current = true;
     setShowCheckout(false);
     setConfirmationMessage(
-      "You have returned from Flutterwave. Chowlin is checking your payment...",
+      `You have returned from ${providerName} checkout. Chowlin is checking your payment...`,
     );
 
     await pollForPayment(paymentReference || undefined);
-  }, [token, orderId, paymentReference, pollForPayment]);
+  }, [token, orderId, providerName, paymentReference, pollForPayment]);
 
   const restorePaymentSession = useCallback(
     async (current: CurrentPaymentResponse) => {
+      if (current.status === "not_found") return;
+
+      if (current.status === "initialized" || current.status === "unresolved") {
+        setProvider(current.provider);
+        setPaymentReference(current.reference);
+        setCheckoutUrl("");
+        setActivePaymentSession(true);
+
+        setConfirmationMessage(
+          current.status === "unresolved"
+            ? "Chowlin found a payment attempt whose result is still being verified. Check its status before trying another payment."
+            : "Chowlin found an existing payment attempt. Check its status before starting another payment.",
+        );
+
+        return;
+      }
+
       if (current.status !== "pending") return;
 
       const existing: PaymentInitialization = current.payment;
+      const existingProvider = existing.provider;
 
       setPaymentReference(existing.reference);
-      setCheckoutUrl(existing.checkoutUrl);
       setActivePaymentSession(true);
-      setProvider("flutterwave");
+
+      if (existingProvider === "flutterwave" || existingProvider === "bash") {
+        setProvider(existingProvider);
+        setCheckoutUrl(existing.checkoutUrl);
+      } else {
+        setProvider("existing");
+        setCheckoutUrl("");
+      }
     },
     [],
   );
+
+  const recoverCurrentPayment =
+    useCallback(async (): Promise<RecoveryResult> => {
+      if (!token || !orderId) return "unknown";
+
+      try {
+        const result = await api.getCurrentPayment(token, orderId);
+
+        if (!result.success || !result.data) return "unknown";
+        if (result.data.status === "not_found") return "not_found";
+
+        await restorePaymentSession(result.data);
+        return "found";
+      } catch {
+        return "unknown";
+      }
+    }, [token, orderId, restorePaymentSession]);
 
   const loadScreen = useCallback(async () => {
     if (!token || !orderId || navigatedToTracking.current) return;
@@ -329,14 +396,12 @@ export default function PaymentScreen() {
         setWalletBalance(null);
       }
 
-      try {
-        const currentResult = await api.getCurrentPayment(token, orderId);
+      const recovery = await recoverCurrentPayment();
 
-        if (currentResult.success && currentResult.data) {
-          await restorePaymentSession(currentResult.data);
-        }
-      } catch {
-        // The customer can still start a payment if none is active.
+      if (recovery === "not_found") {
+        setActivePaymentSession(false);
+        setPaymentReference("");
+        setCheckoutUrl("");
       }
     } catch (err) {
       setError(
@@ -345,7 +410,7 @@ export default function PaymentScreen() {
     } finally {
       setLoading(false);
     }
-  }, [token, orderId, handleOrderStatus, restorePaymentSession]);
+  }, [token, orderId, handleOrderStatus, recoverCurrentPayment]);
 
   useFocusEffect(
     useCallback(() => {
@@ -442,12 +507,27 @@ export default function PaymentScreen() {
     }
 
     if (activePaymentSession) {
-      if (checkoutUrl) {
+      if (checkoutUrl && provider === "flutterwave") {
+        checkoutReturnHandled.current = false;
+        setShowCheckout(true);
+        return;
+      }
+
+      if (checkoutUrl && provider === "bash") {
+        checkoutReturnHandled.current = false;
         setShowCheckout(true);
         return;
       }
 
       await verifyPayment(true);
+      return;
+    }
+
+    if (provider !== "flutterwave" && provider !== "bash") {
+      Alert.alert(
+        "Payment provider unavailable",
+        "This existing payment session does not identify its provider. Check its status before starting another payment.",
+      );
       return;
     }
 
@@ -458,17 +538,32 @@ export default function PaymentScreen() {
     try {
       const result = await api.initializePayment(
         token,
-        "flutterwave",
+        provider,
         amountKobo,
         idempotencyKey.current,
         orderId,
       );
 
       if (!result.success || !result.data) {
-        Alert.alert(
-          "Unable to start payment",
-          result.message || "Please try again.",
-        );
+        const recovery = await recoverCurrentPayment();
+
+        if (recovery === "not_found") {
+          idempotencyKey.current = Crypto.randomUUID();
+        }
+
+        if (recovery === "found") {
+          Alert.alert(
+            "Existing payment found",
+            "Chowlin found an existing payment attempt for this order. Resume its checkout or check its status instead of creating another payment.",
+          );
+        } else {
+          Alert.alert(
+            "Unable to start payment",
+            result.message ||
+              "Payment initialization could not be completed. Check your payment status before trying again.",
+          );
+        }
+
         return;
       }
 
@@ -477,12 +572,29 @@ export default function PaymentScreen() {
       setPaymentReference(session.reference);
       setCheckoutUrl(session.checkoutUrl);
       setActivePaymentSession(true);
+      setProvider(session.provider);
+      checkoutReturnHandled.current = false;
       setShowCheckout(true);
     } catch (err) {
-      Alert.alert(
-        "Payment error",
-        err instanceof Error ? err.message : "Unable to initialize payment.",
-      );
+      const recovery = await recoverCurrentPayment();
+
+      if (recovery === "not_found") {
+        idempotencyKey.current = Crypto.randomUUID();
+      }
+
+      if (recovery === "found") {
+        Alert.alert(
+          "Existing payment found",
+          "Chowlin recovered your payment attempt. Use the existing session rather than starting another payment.",
+        );
+      } else {
+        Alert.alert(
+          "Payment connection interrupted",
+          err instanceof Error
+            ? `${err.message} Check your payment status before trying again.`
+            : "The connection was interrupted. Check your payment status before trying again.",
+        );
+      }
     } finally {
       setPaying(false);
     }
@@ -499,7 +611,7 @@ export default function PaymentScreen() {
   };
 
   const renderProvider = (
-    value: PaymentProvider,
+    value: HostedPaymentProvider | "chowlin",
     title: string,
     subtitle: string,
   ) => {
@@ -510,20 +622,36 @@ export default function PaymentScreen() {
       <Pressable
         key={value}
         style={[
-          styles.providerCard,
-          selected && styles.providerCardSelected,
-          disabled && !selected && styles.disabledProvider,
+          styles.option,
+          selected && styles.optionSelected,
+          disabled && !selected && styles.optionDisabled,
         ]}
         onPress={() => selectProvider(value)}
         disabled={disabled}
       >
-        <View style={styles.providerLogo}>
+        <View style={[styles.radio, selected && styles.radioSelected]}>
+          {selected ? <View style={styles.radioDot} /> : null}
+        </View>
+
+        <View style={styles.optionText}>
+          <Text style={styles.optionTitle}>{title}</Text>
+          <Text style={styles.optionSubtitle}>{subtitle}</Text>
+        </View>
+
+        <View style={styles.optionLogo}>
           {value === "flutterwave" ? (
             <SvgXml
               xml={FLUTTERWAVE_LOGO}
-              width={108}
-              height={30}
+              width={76}
+              height={18}
               preserveAspectRatio="xMidYMid meet"
+            />
+          ) : value === "bash" ? (
+            <Image
+              source={{ uri: BACHS_LOGO_URI }}
+              style={styles.bachsLogo}
+              resizeMode="contain"
+              accessibilityLabel="Bachs logo"
             />
           ) : (
             <Image
@@ -533,20 +661,6 @@ export default function PaymentScreen() {
               accessibilityLabel="Chowlin logo"
             />
           )}
-        </View>
-
-        <View style={styles.providerText}>
-          <Text style={styles.providerTitle}>{title}</Text>
-          <Text style={styles.providerSubtitle}>{subtitle}</Text>
-        </View>
-
-        <View
-          style={[
-            styles.selectionCircle,
-            selected && styles.selectionCircleSelected,
-          ]}
-        >
-          {selected ? <View style={styles.selectionDot} /> : null}
         </View>
       </Pressable>
     );
@@ -569,7 +683,6 @@ export default function PaymentScreen() {
         <View style={styles.center}>
           <Text style={styles.errorTitle}>Unable to load payment</Text>
           <Text style={styles.errorMessage}>{error}</Text>
-
           <Pressable style={styles.primaryButton} onPress={loadScreen}>
             <Text style={styles.primaryButtonText}>Try again</Text>
           </Pressable>
@@ -578,15 +691,36 @@ export default function PaymentScreen() {
     );
   }
 
-  const canContinue =
-    provider !== null && (provider === "chowlin" || provider === "flutterwave");
+  const canContinue = provider !== null;
 
-  const continueLabel =
-    activePaymentSession && provider === "flutterwave"
-      ? "Resume Flutterwave checkout"
-      : provider === "chowlin"
-        ? "Pay with Chowlin Credit"
+  const continueLabel = activePaymentSession
+    ? provider === "existing"
+      ? "Check existing payment"
+      : !checkoutUrl
+        ? `Check ${providerName} payment`
+        : `Resume ${providerName} checkout`
+    : provider === "chowlin"
+      ? "Pay with Chowlin Credit"
+      : provider === "bash"
+        ? "Continue to Bachs"
         : "Continue to Flutterwave";
+
+  const providerHint =
+    provider === "flutterwave"
+      ? "You'll finish the payment on Flutterwave's page."
+      : provider === "bash"
+        ? "You'll finish the payment on Bachs' page."
+        : provider === "existing"
+          ? "Chowlin found an existing payment session. Check its status before starting another payment."
+          : "";
+
+  const buttonDisabled =
+    !canContinue ||
+    paying ||
+    checking ||
+    confirmingPayment ||
+    (provider === "chowlin" &&
+      (walletBalance === null || walletBalance < amountKobo));
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
@@ -601,97 +735,68 @@ export default function PaymentScreen() {
             router.back();
           }}
           style={styles.backButton}
+          hitSlop={10}
         >
-          <Ionicons name="arrow-back" size={22} color={theme.textDark} />
+          <Ionicons name="arrow-back" size={24} color={theme.textDark} />
         </Pressable>
 
         <Text style={styles.headerTitle}>Payment</Text>
-        <View style={styles.headerSpacer} />
       </View>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.intro}>
-          <Text style={styles.pageTitle}>
-            {provider ? "Complete your payment" : "Choose a payment provider"}
-          </Text>
-          <Text style={styles.subtitle}>
-            {provider === "flutterwave"
-              ? "Pay securely through Flutterwave's hosted checkout. Available payment methods will be shown there."
-              : provider === "chowlin"
-                ? "Use your available Chowlin Credit balance."
-                : "Select how you want to pay for this order."}
-          </Text>
-        </View>
-
-        <View style={styles.totalCard}>
-          <Text style={styles.totalCaption}>TOTAL</Text>
-          <Text style={styles.totalAmount}>{formatNaira(amountKobo)}</Text>
-
-          <View style={styles.totalDivider} />
-
-          <View style={styles.orderInfoRow}>
-            <Text style={styles.orderInfoLabel}>Restaurant</Text>
-            <Text style={styles.orderInfoValue} numberOfLines={1}>
+        <View style={styles.summary}>
+          <View style={styles.summaryText}>
+            <Text style={styles.vendorName} numberOfLines={1}>
               {order.vendors?.name || "Chowlin Vendor"}
             </Text>
-          </View>
-
-          <View style={styles.orderInfoRow}>
-            <Text style={styles.orderInfoLabel}>Order number</Text>
-            <Text style={styles.orderInfoValue}>
-              {orderId?.slice(0, 8).toUpperCase()}
+            <Text style={styles.orderNumber}>
+              Order #{orderId?.slice(0, 8).toUpperCase()}
             </Text>
           </View>
+          <Text style={styles.amount}>{formatNaira(amountKobo)}</Text>
         </View>
 
-        <Text style={styles.sectionTitle}>Payment providers</Text>
+        <Text style={styles.sectionTitle}>Pay with</Text>
 
-        {renderProvider(
-          "flutterwave",
-          "Flutterwave",
-          "Card, bank transfer, USSD, OPay and internet banking",
-        )}
+        <View style={styles.optionList}>
+          {renderProvider(
+            "flutterwave",
+            "Flutterwave",
+            "Card, bank transfer, USSD, OPay",
+          )}
+          {renderProvider("bash", "Bachs", "Card, bank transfer")}
+          {renderProvider(
+            "chowlin",
+            "Chowlin Credit",
+            "Use your wallet balance",
+          )}
+        </View>
 
-        {renderProvider(
-          "chowlin",
-          "Chowlin Credit",
-          "Pay directly from your Chowlin wallet",
-        )}
+        {providerHint ? (
+          <Text style={styles.providerHint}>{providerHint}</Text>
+        ) : null}
 
         {provider === "chowlin" ? (
-          <View style={styles.creditCard}>
-            <View style={styles.creditCardHeader}>
-              <View style={styles.creditIcon}>
-                <Ionicons
-                  name="wallet-outline"
-                  size={22}
-                  color={theme.primary}
-                />
-              </View>
-              <View style={styles.providerText}>
-                <Text style={styles.creditTitle}>Available Chowlin Credit</Text>
-                <Text style={styles.creditSubtitle}>
-                  Your Chowlin wallet balance
-                </Text>
-              </View>
+          <View style={styles.walletBox}>
+            <View style={styles.walletRow}>
+              <Text style={styles.walletLabel}>Wallet balance</Text>
+              <Text style={styles.walletBalance}>
+                {walletBalance === null
+                  ? "Unavailable"
+                  : formatNaira(walletBalance)}
+              </Text>
             </View>
-
-            <Text style={styles.creditBalance}>
-              {walletBalance === null
-                ? "Unavailable"
-                : formatNaira(walletBalance)}
-            </Text>
 
             {walletBalance !== null && walletBalance < amountKobo ? (
               <Text style={styles.insufficientText}>
-                Your balance is not enough to pay for this order.
+                Your balance is not enough to cover this order.
               </Text>
             ) : (
-              <Text style={styles.creditHint}>
-                Your wallet will only be charged when you confirm payment.
+              <Text style={styles.walletHint}>
+                You're only charged after you confirm.
               </Text>
             )}
           </View>
@@ -699,22 +804,20 @@ export default function PaymentScreen() {
 
         {activePaymentSession ? (
           <View style={styles.notice}>
-            <Ionicons name="time-outline" size={21} color={theme.primary} />
-            <View style={styles.noticeTextContainer}>
-              <Text style={styles.noticeTitle}>Existing payment session</Text>
-              <Text style={styles.noticeMessage}>
-                Chowlin found an existing Flutterwave checkout. Resume it
-                instead of creating another payment.
-              </Text>
-            </View>
+            <Text style={styles.noticeTitle}>Payment already started</Text>
+            <Text style={styles.noticeMessage}>
+              {checkoutUrl
+                ? "An existing checkout is available. Resume it rather than creating another payment."
+                : "Chowlin found an existing payment attempt. Check its status before starting another payment."}
+            </Text>
           </View>
         ) : null}
 
         {confirmingPayment ? (
-          <View style={styles.notice}>
+          <View style={[styles.notice, styles.noticeRow]}>
             <ActivityIndicator size="small" color={theme.primary} />
-            <View style={styles.noticeTextContainer}>
-              <Text style={styles.noticeTitle}>Confirming your payment</Text>
+            <View style={styles.noticeContent}>
+              <Text style={styles.noticeTitle}>Confirming payment</Text>
               <Text style={styles.noticeMessage}>{confirmationMessage}</Text>
             </View>
           </View>
@@ -722,21 +825,16 @@ export default function PaymentScreen() {
 
         {!confirmingPayment && confirmationMessage ? (
           <View style={styles.notice}>
-            <Ionicons name="time-outline" size={20} color={theme.primary} />
-            <View style={styles.noticeTextContainer}>
-              <Text style={styles.noticeTitle}>Payment processing</Text>
-              <Text style={styles.noticeMessage}>{confirmationMessage}</Text>
+            <Text style={styles.noticeTitle}>Payment processing</Text>
+            <Text style={styles.noticeMessage}>{confirmationMessage}</Text>
 
-              <Pressable
-                onPress={() =>
-                  void pollForPayment(paymentReference || undefined)
-                }
-                style={styles.retryButton}
-                disabled={checking}
-              >
-                <Text style={styles.retryText}>Check payment again</Text>
-              </Pressable>
-            </View>
+            <Pressable
+              onPress={() => void pollForPayment(paymentReference || undefined)}
+              style={styles.retryButton}
+              disabled={checking}
+            >
+              <Text style={styles.retryText}>Check again</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -745,34 +843,21 @@ export default function PaymentScreen() {
             <Text style={styles.errorNoticeText}>{error}</Text>
           </View>
         ) : null}
+
+        <Text style={styles.securityText}>
+          Chowlin never stores your card details.
+        </Text>
       </ScrollView>
 
       {provider ? (
         <View style={styles.footer}>
-          <View style={styles.footerPrice}>
-            <Text style={styles.footerCaption}>TOTAL TO PAY</Text>
-            <Text style={styles.footerAmount}>{formatNaira(amountKobo)}</Text>
-          </View>
-
           <Pressable
-            style={[
+            style={({ pressed }) => [
               styles.payButton,
-              (!canContinue ||
-                paying ||
-                checking ||
-                confirmingPayment ||
-                (provider === "chowlin" &&
-                  (walletBalance === null || walletBalance < amountKobo))) &&
-                styles.disabledButton,
+              buttonDisabled && styles.disabledButton,
+              pressed && styles.payButtonPressed,
             ]}
-            disabled={
-              !canContinue ||
-              paying ||
-              checking ||
-              confirmingPayment ||
-              (provider === "chowlin" &&
-                (walletBalance === null || walletBalance < amountKobo))
-            }
+            disabled={buttonDisabled}
             onPress={handleProviderPayment}
           >
             {paying || checking || confirmingPayment ? (
@@ -785,7 +870,14 @@ export default function PaymentScreen() {
       ) : null}
 
       <FlutterwaveWebView
-        visible={showCheckout}
+        visible={showCheckout && provider === "flutterwave"}
+        checkoutUrl={checkoutUrl}
+        onClose={handleCheckoutReturn}
+        onSuccess={handleCheckoutReturn}
+      />
+
+      <BachsWebView
+        visible={showCheckout && provider === "bash"}
         checkoutUrl={checkoutUrl}
         onClose={handleCheckoutReturn}
         onSuccess={handleCheckoutReturn}
@@ -800,334 +892,336 @@ function createStyles(t: Theme) {
       flex: 1,
       backgroundColor: t.background,
     },
+
     header: {
-      height: 55,
-      paddingHorizontal: 18,
+      height: 56,
+      paddingHorizontal: 16,
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
-      borderBottomWidth: 1,
-      borderBottomColor: t.hairline,
+      gap: 12,
     },
+
     backButton: {
-      width: 40,
+      width: 36,
       height: 40,
       justifyContent: "center",
-      alignItems: "flex-start",
     },
+
     headerTitle: {
       color: t.textDark,
-      fontSize: 17,
-      fontWeight: "700",
-    },
-    headerSpacer: {
-      width: 40,
-    },
-    scrollContent: {
-      paddingHorizontal: 20,
-      paddingTop: 25,
-      paddingBottom: 25,
-    },
-    intro: {
-      marginBottom: 23,
-    },
-    pageTitle: {
-      fontSize: 23,
-      fontWeight: "800",
-      color: t.textDark,
-      letterSpacing: -0.5,
-    },
-    subtitle: {
-      fontSize: 13,
-      color: t.textGray,
-      marginTop: 6,
-      lineHeight: 19,
-    },
-    totalCard: {
-      backgroundColor: t.card,
-      borderWidth: 1,
-      borderColor: t.border,
-      borderRadius: 14,
-      padding: 18,
-      marginBottom: 28,
-    },
-    totalCaption: {
-      fontSize: 11,
-      fontWeight: "700",
-      color: t.textGray,
-      letterSpacing: 0.5,
-    },
-    totalAmount: {
-      fontSize: 29,
-      fontWeight: "800",
-      color: t.textDark,
-      marginTop: 5,
-      marginBottom: 17,
-      letterSpacing: -0.7,
-    },
-    totalDivider: {
-      height: 1,
-      backgroundColor: t.hairline,
-      marginBottom: 14,
-    },
-    orderInfoRow: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: 9,
-      gap: 15,
-    },
-    orderInfoLabel: {
-      fontSize: 12,
-      color: t.textGray,
-    },
-    orderInfoValue: {
-      flex: 1,
-      textAlign: "right",
-      fontSize: 12,
+      fontSize: 18,
       fontWeight: "600",
-      color: t.textDark,
     },
-    sectionTitle: {
-      fontSize: 16,
-      fontWeight: "700",
-      color: t.textDark,
-      marginBottom: 12,
+
+    scrollContent: {
+      paddingHorizontal: 18,
+      paddingTop: 12,
+      paddingBottom: 28,
     },
-    providerCard: {
-      minHeight: 82,
+
+    // order summary
+    summary: {
       flexDirection: "row",
       alignItems: "center",
-      paddingHorizontal: 15,
-      paddingVertical: 14,
-      borderRadius: 13,
+      justifyContent: "space-between",
+      gap: 12,
+      padding: 16,
+      marginBottom: 28,
+      borderRadius: 12,
       borderWidth: 1,
-      borderColor: t.border,
-      backgroundColor: t.card,
+      borderColor: t.hairline,
+    },
+
+    summaryText: {
+      flex: 1,
+      minWidth: 0,
+    },
+
+    vendorName: {
+      color: t.textDark,
+      fontSize: 16,
+      fontWeight: "600",
+    },
+
+    orderNumber: {
+      color: t.textGray,
+      fontSize: 13,
+      marginTop: 3,
+    },
+
+    amount: {
+      color: t.textDark,
+      fontSize: 22,
+      fontWeight: "700",
+    },
+
+    // payment options
+    sectionTitle: {
+      color: t.textDark,
+      fontSize: 16,
+      fontWeight: "600",
       marginBottom: 12,
     },
-    providerCardSelected: {
-      borderColor: t.primary,
-      backgroundColor: t.primary + "08",
+
+    optionList: {
+      gap: 10,
     },
-    disabledProvider: {
-      opacity: 0.55,
-    },
-    providerLogo: {
-      width: 112,
-      height: 48,
-      borderRadius: 10,
+
+    option: {
+      flexDirection: "row",
       alignItems: "center",
-      justifyContent: "center",
-      marginRight: 13,
-      backgroundColor: "#FFFFFF",
+      paddingVertical: 15,
+      paddingHorizontal: 14,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: t.hairline,
     },
-    chowlinLogo: {
-      width: 45,
-      height: 45,
+
+    optionSelected: {
+      borderColor: t.primary,
+      backgroundColor: t.primary + "0C",
     },
-    providerText: {
-      flex: 1,
+
+    optionDisabled: {
+      opacity: 0.45,
     },
-    providerTitle: {
-      fontSize: 15,
-      fontWeight: "700",
-      color: t.textDark,
-    },
-    providerSubtitle: {
-      fontSize: 12,
-      color: t.textGray,
-      marginTop: 5,
-      lineHeight: 17,
-    },
-    selectionCircle: {
+
+    radio: {
       width: 20,
       height: 20,
       borderRadius: 10,
       borderWidth: 1.5,
-      borderColor: t.border,
+      borderColor: t.textLight,
       alignItems: "center",
       justifyContent: "center",
-      marginLeft: 12,
+      marginRight: 12,
     },
-    selectionCircleSelected: {
+
+    radioSelected: {
       borderColor: t.primary,
     },
-    selectionDot: {
+
+    radioDot: {
       width: 10,
       height: 10,
       borderRadius: 5,
       backgroundColor: t.primary,
     },
-    creditCard: {
-      padding: 17,
-      borderRadius: 13,
-      borderWidth: 1,
-      borderColor: t.border,
-      backgroundColor: t.card,
-      marginTop: 8,
+
+    optionText: {
+      flex: 1,
+      minWidth: 0,
     },
-    creditCardHeader: {
+
+    optionTitle: {
+      color: t.textDark,
+      fontSize: 15,
+      fontWeight: "600",
+    },
+
+    optionSubtitle: {
+      color: t.textGray,
+      fontSize: 13,
+      marginTop: 2,
+    },
+
+    optionLogo: {
+      width: 80,
+      alignItems: "flex-end",
+      justifyContent: "center",
+      marginLeft: 8,
+    },
+
+    bachsLogo: {
+      width: 72,
+      height: 24,
+    } as ImageStyle,
+
+    chowlinLogo: {
+      width: 30,
+      height: 30,
+    } as ImageStyle,
+
+    providerHint: {
+      color: t.textGray,
+      fontSize: 13,
+      lineHeight: 19,
+      marginTop: 12,
+    },
+
+    // wallet
+    walletBox: {
+      marginTop: 14,
+      padding: 14,
+      borderRadius: 12,
+      backgroundColor: t.primary + "0C",
+    },
+
+    walletRow: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 12,
+      justifyContent: "space-between",
     },
-    creditIcon: {
-      width: 44,
-      height: 44,
-      borderRadius: 11,
-      backgroundColor: t.primary + "10",
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    creditTitle: {
-      color: t.textDark,
+
+    walletLabel: {
+      color: t.textGray,
       fontSize: 14,
+    },
+
+    walletBalance: {
+      color: t.textDark,
+      fontSize: 18,
       fontWeight: "700",
     },
-    creditSubtitle: {
+
+    walletHint: {
       color: t.textGray,
-      fontSize: 11,
-      marginTop: 4,
-    },
-    creditBalance: {
-      color: t.textDark,
-      fontSize: 27,
-      fontWeight: "800",
-      marginTop: 19,
-    },
-    creditHint: {
-      color: t.textGray,
-      fontSize: 12,
-      lineHeight: 18,
+      fontSize: 13,
       marginTop: 8,
     },
+
     insufficientText: {
       color: "#DC2626",
-      fontSize: 12,
-      lineHeight: 18,
+      fontSize: 13,
       marginTop: 8,
     },
+
+    // notices
     notice: {
+      marginTop: 16,
+      padding: 14,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: t.hairline,
+    },
+
+    noticeRow: {
       flexDirection: "row",
       alignItems: "flex-start",
       gap: 12,
-      padding: 14,
-      backgroundColor: t.primary + "0D",
-      borderRadius: 10,
-      marginTop: 13,
     },
-    noticeTextContainer: {
+
+    noticeContent: {
       flex: 1,
     },
+
     noticeTitle: {
       color: t.textDark,
-      fontSize: 13,
-      fontWeight: "700",
-      marginBottom: 4,
+      fontSize: 14,
+      fontWeight: "600",
+      marginBottom: 3,
     },
+
     noticeMessage: {
       color: t.textGray,
-      fontSize: 12,
-      lineHeight: 18,
+      fontSize: 13,
+      lineHeight: 19,
     },
+
     retryButton: {
       alignSelf: "flex-start",
       marginTop: 10,
-      paddingVertical: 5,
+      paddingVertical: 4,
     },
+
     retryText: {
       color: t.primary,
-      fontSize: 12,
-      fontWeight: "700",
+      fontSize: 14,
+      fontWeight: "600",
     },
+
     errorNotice: {
-      padding: 12,
-      backgroundColor: "#DC262610",
-      borderRadius: 10,
-      marginTop: 12,
+      marginTop: 16,
+      padding: 14,
+      borderRadius: 12,
+      backgroundColor: "#DC262612",
     },
+
     errorNoticeText: {
       color: "#DC2626",
+      fontSize: 13,
+      lineHeight: 19,
+    },
+
+    securityText: {
+      color: t.textLight,
       fontSize: 12,
-      lineHeight: 18,
+      textAlign: "center",
+      marginTop: 28,
     },
+
+    // bottom button
     footer: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 14,
       paddingHorizontal: 18,
-      paddingVertical: 13,
-      paddingBottom: 15,
+      paddingTop: 10,
+      paddingBottom: 12,
       backgroundColor: t.background,
-      borderTopWidth: 1,
-      borderTopColor: t.hairline,
     },
-    footerPrice: {
-      flex: 1,
-    },
-    footerCaption: {
-      color: t.textGray,
-      fontSize: 10,
-      fontWeight: "600",
-      marginBottom: 4,
-    },
-    footerAmount: {
-      color: t.textDark,
-      fontSize: 17,
-      fontWeight: "800",
-    },
+
     payButton: {
-      flex: 1.5,
-      minHeight: 51,
-      borderRadius: 10,
+      minHeight: 52,
+      borderRadius: 12,
       backgroundColor: t.primary,
       alignItems: "center",
       justifyContent: "center",
-      paddingHorizontal: 12,
+      paddingHorizontal: 16,
     },
+
+    payButtonPressed: {
+      opacity: 0.86,
+    },
+
     disabledButton: {
-      opacity: 0.55,
+      opacity: 0.45,
     },
+
     payButtonText: {
       color: "#FFFFFF",
-      fontSize: 13,
-      fontWeight: "700",
+      fontSize: 16,
+      fontWeight: "600",
       textAlign: "center",
     },
+
+    // loading / load error
     center: {
       flex: 1,
       alignItems: "center",
       justifyContent: "center",
       padding: 25,
     },
+
     loadingText: {
       color: t.textGray,
-      fontSize: 13,
+      fontSize: 14,
       marginTop: 12,
     },
+
     errorTitle: {
       fontSize: 18,
-      fontWeight: "700",
+      fontWeight: "600",
       color: t.textDark,
-      marginTop: 13,
     },
+
     errorMessage: {
-      fontSize: 12,
+      fontSize: 14,
+      lineHeight: 20,
       color: t.textGray,
       textAlign: "center",
-      marginTop: 7,
+      marginTop: 8,
     },
+
     primaryButton: {
       backgroundColor: t.primary,
-      paddingHorizontal: 22,
+      paddingHorizontal: 24,
       paddingVertical: 13,
-      borderRadius: 10,
+      borderRadius: 12,
       marginTop: 20,
     },
+
     primaryButtonText: {
       color: "#FFFFFF",
-      fontWeight: "700",
+      fontSize: 15,
+      fontWeight: "600",
     },
   });
 }

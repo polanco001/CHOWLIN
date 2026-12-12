@@ -1,4 +1,3 @@
-
 import { Public } from '../auth/public.decorator';
 import {
   Body,
@@ -7,9 +6,11 @@ import {
   Headers,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
   Post,
   Query,
   Req,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { RawBodyRequest } from '@nestjs/common';
@@ -41,7 +42,8 @@ export class PaymentsController {
   @Roles('customer')
   getCurrentPayment(
     @Req() req: { user: AuthUser },
-    @Query('orderId') orderId?: string,
+    @Query('orderId', new ParseUUIDPipe({ optional: true }))
+    orderId?: string,
   ) {
     return this.paymentsService.getCurrentPayment(
       req.user.id,
@@ -67,7 +69,7 @@ export class PaymentsController {
   @HttpCode(HttpStatus.OK)
   flutterwaveWebhook(
     @Headers('verif-hash') hash: string,
-    @Body() payload: any,
+    @Body() payload: Record<string,any>,
   ) {
     return this.paymentsService.handleFlutterwaveWebhook(
       hash,
@@ -86,8 +88,8 @@ export class PaymentsController {
       string | string[] | undefined
     >,
   ) {
-    if (!req.rawBody) {
-      throw new Error(
+    if (!req.rawBody || req.rawBody.length === 0) {
+      throw new ServiceUnavailableException(
         'Bachs webhook raw request body is unavailable',
       );
     }

@@ -18,7 +18,7 @@ interface Props {
   onSuccess: () => void;
 }
 
-const FLUTTERWAVE_CLOSE_MESSAGE = "CHOWLIN_FLUTTERWAVE_CLOSE";
+const CHOWLIN_CLOSE_MESSAGE = "CHOWLIN_CHECKOUT_CLOSE";
 const CHECKOUT_TIMEOUT_MS = 30000;
 
 const CLOSE_DETECTION_SCRIPT = `
@@ -38,7 +38,7 @@ const CLOSE_DETECTION_SCRIPT = `
     try {
       if (window.ReactNativeWebView) {
         window.ReactNativeWebView.postMessage(
-          "${FLUTTERWAVE_CLOSE_MESSAGE}"
+          "${CHOWLIN_CLOSE_MESSAGE}"
         );
       }
     } catch (error) {}
@@ -153,19 +153,14 @@ export default function FlutterwaveWebView({
       return;
     }
 
-    // Prevent the loading spinner from remaining indefinitely.
     const timeout = setTimeout(() => {
       setLoading(false);
       setLoadError(true);
     }, CHECKOUT_TIMEOUT_MS);
 
-    return () => {
-      clearTimeout(timeout);
-    };
+    return () => clearTimeout(timeout);
   }, [visible, checkoutUrl]);
 
-  // Returning to Chowlin triggers backend payment verification.
-  // Closing checkout does not mean that payment succeeded.
   const finishAndReturn = useCallback(() => {
     if (returnHandled.current) return;
 
@@ -177,9 +172,7 @@ export default function FlutterwaveWebView({
 
   const handleCallback = useCallback(
     (url: string): boolean => {
-      const normalizedUrl = url.toLowerCase();
-
-      if (normalizedUrl.includes("payment-callback")) {
+      if (url.toLowerCase().includes("payment-callback")) {
         finishAndReturn();
         return true;
       }
@@ -249,7 +242,7 @@ export default function FlutterwaveWebView({
 
   const handleWebViewMessage = useCallback(
     (event: { nativeEvent: { data: string } }) => {
-      if (event.nativeEvent.data === FLUTTERWAVE_CLOSE_MESSAGE) {
+      if (event.nativeEvent.data === CHOWLIN_CLOSE_MESSAGE) {
         finishAndReturn();
       }
     },
@@ -284,7 +277,7 @@ export default function FlutterwaveWebView({
             <View style={styles.headerText}>
               <Text style={styles.title}>Secure payment</Text>
               <Text style={styles.subtitle}>
-                Complete your payment with Flutterwave
+                Complete your payment securely
               </Text>
             </View>
           </View>
@@ -413,7 +406,7 @@ export default function FlutterwaveWebView({
         <View style={styles.footer}>
           <Ionicons name="lock-closed" size={13} color="#64748B" />
           <Text style={styles.footerText}>
-            Your payment is processed securely by Flutterwave
+            Your payment is processed securely by our payment provider
           </Text>
         </View>
       </SafeAreaView>

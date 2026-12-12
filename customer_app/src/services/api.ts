@@ -138,10 +138,12 @@ export type CheckoutResult = {
 
 // ─── PAYMENT TYPES ──────────────────────────────────────────────
 
-// Chowlin now opens one Flutterwave hosted checkout.
-// Flutterwave displays the enabled payment methods on its own page.
+export type PaymentProvider = "flutterwave" | "bash";
 
-export type PaymentMethod =
+export type PaymentMethod = "hosted_checkout";
+
+export type PaymentAttemptMethod =
+  | PaymentMethod
   | "card"
   | "bank_transfer"
   | "ussd"
@@ -152,9 +154,8 @@ export type PaymentInitialization = {
   method: "hosted_checkout";
   checkoutUrl: string;
   reference: string;
+  provider: PaymentProvider;
 };
-
-export type PaymentAttemptMethod = PaymentMethod | "hosted_checkout";
 
 export type CurrentPaymentResponse =
   | {
@@ -165,6 +166,7 @@ export type CurrentPaymentResponse =
       status: "initialized" | "unresolved";
       reference: string;
       method: PaymentAttemptMethod;
+      provider: PaymentProvider;
       message: string;
     }
   | {
@@ -183,6 +185,7 @@ export type PaymentStatusResponse =
       orderId: string | null;
       amountKobo: number;
       method: PaymentAttemptMethod | null;
+      provider: PaymentProvider;
       createdAt: string;
       updatedAt: string;
     };
@@ -260,15 +263,21 @@ function profileToUser(profile: any): UserProfile {
   };
 }
 
+function isPaymentProvider(value: any): value is PaymentProvider {
+  return value === "flutterwave" || value === "bash";
+}
+
 function isPaymentInitialization(
   payment: any,
 ): payment is PaymentInitialization {
   return (
-    payment?.method === "hosted_checkout" &&
+    !!payment &&
+    payment.method === "hosted_checkout" &&
     typeof payment.checkoutUrl === "string" &&
-    payment.checkoutUrl.startsWith("https://") &&
+    /^https:\/\//i.test(payment.checkoutUrl) &&
     typeof payment.reference === "string" &&
-    payment.reference.length > 0
+    payment.reference.trim().length > 0 &&
+    isPaymentProvider(payment.provider)
   );
 }
 
@@ -287,7 +296,8 @@ function isPaymentStatusResponse(value: any): value is PaymentStatusResponse {
   if (
     !value ||
     typeof value.status !== "string" ||
-    typeof value.reference !== "string"
+    typeof value.reference !== "string" ||
+    value.reference.trim().length === 0
   ) {
     return false;
   }
@@ -307,10 +317,18 @@ function isPaymentStatusResponse(value: any): value is PaymentStatusResponse {
   return (
     validStatuses.includes(value.status) &&
     (value.orderId === null || typeof value.orderId === "string") &&
-    typeof value.amountKobo === "number" &&
+    Number.isSafeInteger(value.amountKobo) &&
+    value.amountKobo >= 0 &&
     (value.method === null || isPaymentAttemptMethod(value.method)) &&
+    isPaymentProvider(value.provider) &&
     typeof value.createdAt === "string" &&
     typeof value.updatedAt === "string"
+  );
+}
+
+function isUuidV4(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    value,
   );
 }
 
@@ -765,9 +783,15 @@ export const api = {
         };
       }
 
+      const orders = unwrapData(result);
+
       return {
         success: true,
-        data: Array.isArray(result) ? result : [],
+        data: Array.isArray(orders)
+          ? orders
+          : Array.isArray(orders?.orders)
+            ? orders.orders
+            : [],
       };
     } catch {
       return {
@@ -802,7 +826,7 @@ export const api = {
 
       return {
         success: true,
-        data: result as OrderDetail,
+        data: unwrapData(result) as OrderDetail,
       };
     } catch {
       return {
@@ -852,27 +876,34 @@ export const api = {
     }
   },
 
-  // ─── FLUTTERWAVE HOSTED CHECKOUT ───────────────────────────────
+  // ─── HOSTED CHECKOUT: FLUTTERWAVE + BACHS ──────────────────────
 
   initializePayment: async (
     token: string,
-    provider: "flutterwave",
+    provider: PaymentProvider,
     amountKobo: number,
     idempotencyKey: string,
     orderId?: string,
   ): Promise<ApiResult<PaymentInitialization>> => {
     try {
-      if (!Number.isInteger(amountKobo) || amountKobo < 100) {
+      if (!isPaymentProvider(provider)) {
+        return {
+          success: false,
+          message: "The selected payment provider is invalid.",
+        };
+      }
+
+      if (!Number.isSafeInteger(amountKobo) || amountKobo < 100) {
         return {
           success: false,
           message: "The payment amount is invalid.",
         };
       }
 
-      if (!idempotencyKey) {
+      if (!isUuidV4(idempotencyKey)) {
         return {
           success: false,
-          message: "A payment request ID is missing. Please try again.",
+          message: "A valid payment request ID is missing. Please try again.",
         };
       }
 
@@ -900,13 +931,17 @@ export const api = {
         };
       }
 
-      const payment = unwrapData(result);
+      const rawPayment = unwrapData(result);
 
-      if (!isPaymentInitialization(payment)) {
+      const payment = {
+        ...rawPayment,
+        provider: rawPayment?.provider ?? provider,
+      };
+
+      if (!isPaymentInitialization(payment) || payment.provider !== provider) {
         return {
           success: false,
-          message:
-            "Flutterwave did not return a valid hosted checkout session.",
+          message: `${provider === "bash" ? "Bachs" : "Flutterwave"} returned an invalid or mismatched hosted checkout session.`,
         };
       }
 
@@ -955,43 +990,80 @@ export const api = {
 
       const paymentResult = unwrapData(result);
 
-      if (
-        !paymentResult ||
-        !["not_found", "initialized", "unresolved", "pending"].includes(
-          paymentResult.status,
-        )
-      ) {
+      if (!paymentResult || typeof paymentResult.status !== "string") {
         return {
           success: false,
           message: "The server returned an invalid payment recovery response.",
         };
       }
 
-      if (
-        paymentResult.status === "pending" &&
-        !isPaymentInitialization(paymentResult.payment)
-      ) {
+      if (paymentResult.status === "not_found") {
+        if (paymentResult.payment !== null) {
+          return {
+            success: false,
+            message:
+              "The server returned an invalid payment recovery response.",
+          };
+        }
+
         return {
-          success: false,
-          message: "The saved Flutterwave checkout session is incomplete.",
+          success: true,
+          data: {
+            status: "not_found",
+            payment: null,
+          },
+        };
+      }
+
+      if (paymentResult.status === "pending") {
+        if (!isPaymentInitialization(paymentResult.payment)) {
+          return {
+            success: false,
+            message: "The saved hosted checkout session is incomplete.",
+          };
+        }
+
+        return {
+          success: true,
+          data: {
+            status: "pending",
+            payment: paymentResult.payment,
+          },
         };
       }
 
       if (
-        (paymentResult.status === "initialized" ||
-          paymentResult.status === "unresolved") &&
-        (!isPaymentAttemptMethod(paymentResult.method) ||
-          typeof paymentResult.reference !== "string")
+        paymentResult.status === "initialized" ||
+        paymentResult.status === "unresolved"
       ) {
+        if (
+          !isPaymentAttemptMethod(paymentResult.method) ||
+          typeof paymentResult.reference !== "string" ||
+          paymentResult.reference.trim().length === 0 ||
+          !isPaymentProvider(paymentResult.provider) ||
+          typeof paymentResult.message !== "string"
+        ) {
+          return {
+            success: false,
+            message: "The saved payment attempt is incomplete.",
+          };
+        }
+
         return {
-          success: false,
-          message: "The saved payment attempt is incomplete.",
+          success: true,
+          data: {
+            status: paymentResult.status,
+            reference: paymentResult.reference,
+            method: paymentResult.method,
+            provider: paymentResult.provider,
+            message: paymentResult.message,
+          },
         };
       }
 
       return {
-        success: true,
-        data: paymentResult as CurrentPaymentResponse,
+        success: false,
+        message: "The server returned an unknown payment recovery status.",
       };
     } catch {
       return {
@@ -1008,8 +1080,15 @@ export const api = {
     reference: string,
   ): Promise<ApiResult<PaymentStatusResponse>> => {
     try {
+      if (!reference.trim()) {
+        return {
+          success: false,
+          message: "A payment reference is required.",
+        };
+      }
+
       const params = new URLSearchParams({
-        reference,
+        reference: reference.trim(),
       });
 
       const response = await fetch(
@@ -1076,7 +1155,7 @@ export const api = {
 
       return {
         success: true,
-        data: result?.data as Wallet,
+        data: unwrapData(result) as Wallet,
       };
     } catch {
       return {
@@ -1108,9 +1187,13 @@ export const api = {
         };
       }
 
+      const transactions = unwrapData(result);
+
       return {
         success: true,
-        data: result?.data?.transactions ?? [],
+        data: Array.isArray(transactions)
+          ? transactions
+          : (transactions?.transactions ?? []),
       };
     } catch {
       return {

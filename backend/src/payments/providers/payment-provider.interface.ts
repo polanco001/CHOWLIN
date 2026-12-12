@@ -46,33 +46,24 @@ export type VerifiedPayment =
       isSuccessful: false;
       retryable: boolean;
       reason: string;
-
-      /**
-       * pending:
-       * Provider confirms payment is not finished.
-       *
-       * terminal:
-       * Provider confirms the checkout/payment can no longer succeed.
-       *
-       * unknown:
-       * Provider response is unavailable, incomplete,
-       * contradictory, or cannot safely establish its state.
-       *
-       * Optional temporarily for compatibility while
-       * both payment providers are being updated.
-       */
       outcome?: PaymentVerificationOutcome;
+      reference?: string;
+      amountKobo?: number;
+      currency?: string;
+      checkoutId?: string;
     };
 
 export interface IPaymentProvider {
-  createPayment(input: CreatePaymentInput): Promise<PaymentSession>;
+  createPayment(
+    input: CreatePaymentInput,
+  ): Promise<PaymentSession>;
 
   verifyPayment(
     providerReference: string,
   ): Promise<VerifiedPayment>;
 
   verifyWebhookSignature(
-    payload: any,
+    payload: unknown,
     signature: string,
     rawBody?: string | Uint8Array,
     headers?: Record<string, string | string[] | undefined>,

@@ -1,4 +1,3 @@
-
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'crypto';
@@ -17,6 +16,7 @@ interface PaymentAttempt {
   updated_at: string;
   provider: string;
   provider_reference: string | null;
+  reconciliation_attempts: number;
 }
 
 @Injectable()
@@ -28,6 +28,8 @@ export class PaymentReconciliationService {
   private readonly initializedGracePeriodMs = 30_000;
   private readonly reconciliationLeaseMs = 120_000;
   private readonly batchSize = 5;
+  private readonly maximumRetryDelaySeconds = 3600;
+  private readonly baseRetryDelaySeconds = 30;
 
   private isRunning = false;
 
@@ -46,16 +48,16 @@ export class PaymentReconciliationService {
   ) {}
 
   /**
-   * Checks outstanding Flutterwave and Bachs payments
-   * every 30 seconds.
+   * Checks due outstanding Flutterwave and Bachs payments
+   * every 10 seconds.
    *
-   * Covers order payments and wallet top-ups.
+   * Bachs initialized attempts without a checkout ID are deliberately
+   * skipped. PaymentsService can recover those using the original
+   * idempotency key when the customer retries initialization.
    */
-  @Cron('*/30 * * * * *')
+  @Cron('*/10 * * * * *')
   async reconcileOutstandingPayments(): Promise<void> {
-    if (this.isRunning) {
-      return;
-    }
+    if (this.isRunning) return;
 
     this.isRunning = true;
 
@@ -66,13 +68,18 @@ export class PaymentReconciliationService {
       const { data: attempts, error } = await this.supabase.admin
         .from('payment_attempts')
         .select(
-          'id, reference, order_id, user_id, amount_kobo, method, status, updated_at, provider, provider_reference',
+          'id, reference, order_id, user_id, amount_kobo, method, status, updated_at, provider, provider_reference, reconciliation_attempts',
         )
         .in('provider', ['flutterwave', 'bash'])
         .in('status', ['initialized', 'pending'])
+        .eq('reconciliation_manual_review', false)
+        .lte('reconciliation_next_attempt_at', nowIso)
         .or(
           `reconciliation_locked_until.is.null,reconciliation_locked_until.lte.${nowIso}`,
         )
+        .order('reconciliation_next_attempt_at', {
+          ascending: true,
+        })
         .order('updated_at', { ascending: true })
         .limit(200);
 
@@ -83,38 +90,43 @@ export class PaymentReconciliationService {
         return;
       }
 
-      if (!attempts || attempts.length === 0) {
-        return;
-      }
+      if (!attempts?.length) return;
 
-      const eligibleAttempts = (
-        attempts as PaymentAttempt[]
-      ).filter((attempt) => {
-        if (attempt.status === 'pending') {
-          return true;
-        }
+      const eligibleAttempts = attempts.filter(
+        (attempt: PaymentAttempt) => {
+          if (
+            attempt.provider === 'bash' &&
+            attempt.status === 'initialized' &&
+            !attempt.provider_reference
+          ) {
+            // No checkout ID exists to query yet. Do not send this
+            // attempt to manual review; the original idempotency key
+            // is used by PaymentsService to recover its checkout.
+            return false;
+          }
 
-        const updatedAt = Date.parse(attempt.updated_at);
+          if (attempt.status === 'pending') return true;
 
-        if (Number.isNaN(updatedAt)) {
-          this.logger.warn(
-            `Skipping initialized payment ${attempt.reference}: invalid update time.`,
+          const updatedAt = Date.parse(attempt.updated_at);
+
+          if (Number.isNaN(updatedAt)) {
+            this.logger.warn(
+              `Skipping initialized payment ${attempt.reference}: invalid update time.`,
+            );
+            return false;
+          }
+
+          return (
+            now.getTime() - updatedAt >=
+            this.initializedGracePeriodMs
           );
-          return false;
-        }
+        },
+      );
 
-        return (
-          now.getTime() - updatedAt >=
-          this.initializedGracePeriodMs
-        );
-      });
-
-      if (eligibleAttempts.length === 0) {
-        return;
-      }
+      if (!eligibleAttempts.length) return;
 
       this.logger.log(
-        `Found ${eligibleAttempts.length} eligible outstanding payment(s).`,
+        `Found ${eligibleAttempts.length} due outstanding payment(s).`,
       );
 
       for (
@@ -128,7 +140,7 @@ export class PaymentReconciliationService {
         );
 
         await Promise.allSettled(
-          batch.map((attempt) =>
+          batch.map((attempt: PaymentAttempt) =>
             this.claimAndReconcile(attempt),
           ),
         );
@@ -152,6 +164,8 @@ export class PaymentReconciliationService {
   ): Promise<string | null> {
     const token = randomUUID();
     const now = new Date();
+    const nowIso = now.toISOString();
+
     const lockedUntil = new Date(
       now.getTime() + this.reconciliationLeaseMs,
     ).toISOString();
@@ -161,11 +175,15 @@ export class PaymentReconciliationService {
       .update({
         reconciliation_token: token,
         reconciliation_locked_until: lockedUntil,
+        reconciliation_attempts:
+          Number(attempt.reconciliation_attempts ?? 0) + 1,
       })
       .eq('id', attempt.id)
       .eq('status', attempt.status)
+      .eq('reconciliation_manual_review', false)
+      .lte('reconciliation_next_attempt_at', nowIso)
       .or(
-        `reconciliation_locked_until.is.null,reconciliation_locked_until.lte.${now.toISOString()}`,
+        `reconciliation_locked_until.is.null,reconciliation_locked_until.lte.${nowIso}`,
       )
       .select('id')
       .maybeSingle();
@@ -188,14 +206,16 @@ export class PaymentReconciliationService {
   ): Promise<void> {
     const token = await this.claimAttempt(attempt);
 
-    if (!token) {
-      return;
-    }
+    if (!token) return;
 
     try {
       await this.verifyAndConfirm(attempt, token);
     } finally {
-      await this.releaseClaim(attempt.id, attempt.reference, token);
+      await this.releaseClaim(
+        attempt.id,
+        attempt.reference,
+        token,
+      );
     }
   }
 
@@ -221,6 +241,123 @@ export class PaymentReconciliationService {
         `Could not release reconciliation lock for ${reference}: ${error.message}`,
       );
     }
+  }
+
+  /**
+   * Schedules another provider check using exponential backoff.
+   * Delay starts at 30 seconds and cannot exceed one hour.
+   */
+  private async scheduleRetry(
+    attempt: PaymentAttempt,
+    token: string,
+    reason: string,
+  ): Promise<void> {
+    // The attempt object was loaded before claimAttempt added one to
+    // the stored counter, so add that one here to match the database.
+    const attempts =
+      Number(attempt.reconciliation_attempts ?? 0) + 1;
+
+    const exponent = Math.min(attempts - 1, 10);
+
+    const delaySeconds = Math.min(
+      this.maximumRetryDelaySeconds,
+      this.baseRetryDelaySeconds * 2 ** exponent,
+    );
+
+    const nextAttemptAt = new Date(
+      Date.now() + delaySeconds * 1000,
+    ).toISOString();
+
+    const { data, error } = await this.supabase.admin
+      .from('payment_attempts')
+      .update({
+        reconciliation_next_attempt_at: nextAttemptAt,
+      })
+      .eq('id', attempt.id)
+      .eq('reconciliation_token', token)
+      .eq('reconciliation_manual_review', false)
+      .select('id')
+      .maybeSingle();
+
+    if (error || !data) {
+      this.logger.error(
+        `Could not schedule retry for ${attempt.reference}: ${
+          error?.message ?? 'Reconciliation claim was lost'
+        }`,
+      );
+      return;
+    }
+
+    this.logger.warn(
+      `Payment ${attempt.reference} will be checked again in ${delaySeconds} seconds. Reason: ${reason}`,
+    );
+  }
+
+  /**
+   * Stores a durable manual-review record and stops automatic checks.
+   * The payment attempt itself is not marked failed.
+   */
+  private async markManualReview(
+    attempt: PaymentAttempt,
+    token: string,
+    reasonCode: string,
+    reason: string,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+
+    const { data: flaggedAttempt, error: attemptError } =
+      await this.supabase.admin
+        .from('payment_attempts')
+        .update({
+          reconciliation_manual_review: true,
+          reconciliation_token: null,
+          reconciliation_locked_until: null,
+        })
+        .eq('id', attempt.id)
+        .eq('reconciliation_token', token)
+        .eq('reconciliation_manual_review', false)
+        .select('id')
+        .maybeSingle();
+
+    if (attemptError || !flaggedAttempt) {
+      this.logger.error(
+        `Could not flag payment ${attempt.reference} for manual review: ${
+          attemptError?.message ?? 'Reconciliation claim was lost'
+        }`,
+      );
+      return;
+    }
+
+    const { error: reviewError } = await this.supabase.admin
+      .from('payment_reconciliation_reviews')
+      .upsert(
+        {
+          attempt_id: attempt.id,
+          reference: attempt.reference,
+          provider: attempt.provider,
+          reason_code: reasonCode,
+          reason,
+          status: 'pending',
+          updated_at: now,
+        },
+        {
+          onConflict: 'attempt_id',
+        },
+      );
+
+    if (reviewError) {
+      this.logger.error(
+        `Payment ${attempt.reference} was flagged for manual review, but its review record could not be saved: ${reviewError.message}`,
+      );
+
+      // Keep the payment flagged. It must not be automatically
+      // confirmed or retried after being classified for review.
+      return;
+    }
+
+    this.logger.error(
+      `Payment ${attempt.reference} requires manual review. ${reasonCode}: ${reason}`,
+    );
   }
 
   /**
@@ -275,14 +412,26 @@ export class PaymentReconciliationService {
       let verification;
 
       if (attempt.provider === 'flutterwave') {
+        // Flutterwave can be checked using Chowlin's original
+        // transaction reference, even if its response was lost.
         verification =
           await this.flutterwave.verifyPaymentByReference(
             attempt.reference,
           );
       } else if (attempt.provider === 'bash') {
         if (!attempt.provider_reference) {
-          this.logger.warn(
-            `Bachs payment ${attempt.reference} has no checkout ID. It remains active for investigation.`,
+          if (attempt.status === 'initialized') {
+            // A Bachs checkout ID has not been saved. PaymentsService
+            // must recover the original checkout using its idempotency
+            // key when the customer retries initialization.
+            return;
+          }
+
+          await this.markManualReview(
+            attempt,
+            token,
+            'MISSING_PROVIDER_REFERENCE',
+            'Bachs payment is pending but has no stored checkout ID.',
           );
           return;
         }
@@ -291,8 +440,11 @@ export class PaymentReconciliationService {
           attempt.provider_reference,
         );
       } else {
-        this.logger.warn(
-          `Unsupported payment provider for ${attempt.reference}.`,
+        await this.markManualReview(
+          attempt,
+          token,
+          'UNSUPPORTED_PROVIDER',
+          `Unsupported provider: ${attempt.provider}`,
         );
         return;
       }
@@ -304,18 +456,28 @@ export class PaymentReconciliationService {
         }
 
         if (
-          verification.outcome === 'pending' ||
-          verification.outcome === 'unknown' ||
-          !verification.outcome
+          verification.retryable === true ||
+          verification.outcome === 'pending'
         ) {
-          this.logger.debug(
-            `${attempt.provider} payment ${attempt.reference} remains active: ${
-              verification.reason
-            }`,
+          await this.scheduleRetry(
+            attempt,
+            token,
+            verification.reason ||
+              verification.outcome ||
+              'Provider has not confirmed successful payment.',
           );
           return;
         }
 
+        // Unknown or inconclusive non-retryable results should not
+        // be retried forever or incorrectly marked as failed.
+        await this.markManualReview(
+          attempt,
+          token,
+          'INCONCLUSIVE_PROVIDER_VERIFICATION',
+          verification.reason ||
+            'Provider returned an inconclusive non-retryable verification result.',
+        );
         return;
       }
 
@@ -347,8 +509,18 @@ export class PaymentReconciliationService {
         verification.currency !== 'NGN' ||
         !methodMatches
       ) {
-        this.logger.error(
-          `${attempt.provider} verification details do not match payment attempt ${attempt.reference}. The attempt remains active.`,
+        await this.markManualReview(
+          attempt,
+          token,
+          'VERIFICATION_MISMATCH',
+          [
+            'Provider reported a successful payment, but its verified details do not match the payment attempt.',
+            `Reference match: ${verification.reference === attempt.reference}.`,
+            `Provider reference valid: ${validProviderReference}.`,
+            `Amount match: ${verification.amountKobo === expectedAmount}.`,
+            `Currency: ${verification.currency}.`,
+            `Payment method match: ${methodMatches}.`,
+          ].join(' '),
         );
         return;
       }
@@ -371,8 +543,10 @@ export class PaymentReconciliationService {
           .maybeSingle();
 
         if (promotionError) {
-          this.logger.error(
-            `Could not safely promote initialized payment ${attempt.reference}: ${promotionError.message}`,
+          await this.scheduleRetry(
+            attempt,
+            token,
+            `Could not safely promote initialized payment: ${promotionError.message}`,
           );
           return;
         }
@@ -388,15 +562,15 @@ export class PaymentReconciliationService {
             .maybeSingle();
 
           if (lookupError) {
-            this.logger.error(
-              `Could not recheck payment ${attempt.reference}: ${lookupError.message}`,
+            await this.scheduleRetry(
+              attempt,
+              token,
+              `Could not recheck payment after promotion: ${lookupError.message}`,
             );
             return;
           }
 
-          if (currentAttempt?.status === 'succeeded') {
-            return;
-          }
+          if (currentAttempt?.status === 'succeeded') return;
 
           if (
             currentAttempt?.status !== 'pending' ||
@@ -407,8 +581,8 @@ export class PaymentReconciliationService {
         }
       }
 
-      // The database validates the attempt and records the
-      // actual payment method and provider transaction reference.
+      // SQL confirm_payment is the authority for crediting wallets
+      // and transitioning orders to awaiting_vendor.
       const { data, error } = await this.supabase.admin.rpc(
         'confirm_payment',
         {
@@ -421,15 +595,39 @@ export class PaymentReconciliationService {
       );
 
       if (error) {
-        if (error.code === 'P0001') {
-          this.logger.error(
-            `Verified ${attempt.provider} payment ${attempt.reference} was rejected by the database: ${error.message}`,
+        if (error.code === 'P1001') {
+          await this.markManualReview(
+            attempt,
+            token,
+            'DATABASE_PERMANENT_REJECTION',
+            `The provider verified payment success, but confirm_payment rejected it: ${error.message}`,
           );
           return;
         }
 
-        this.logger.error(
-          `Could not confirm ${attempt.provider} payment ${attempt.reference}: ${error.message}`,
+        if (error.code === 'P1002') {
+          await this.scheduleRetry(
+            attempt,
+            token,
+            `Database requested retry: ${error.message}`,
+          );
+          return;
+        }
+
+        if (error.code === 'P1003') {
+          await this.markManualReview(
+            attempt,
+            token,
+            'DATABASE_MANUAL_INVESTIGATION',
+            `confirm_payment requires investigation: ${error.message}`,
+          );
+          return;
+        }
+
+        await this.scheduleRetry(
+          attempt,
+          token,
+          `Unexpected database confirmation error: ${error.message}`,
         );
         return;
       }
@@ -442,12 +640,19 @@ export class PaymentReconciliationService {
         }`,
       );
     } catch (error) {
+      const reason =
+        error instanceof Error
+          ? error.message
+          : 'Unknown provider or reconciliation error';
+
       this.logger.warn(
-        `Could not reconcile ${attempt.provider} payment ${attempt.reference}: ${
-          error instanceof Error
-            ? error.message
-            : 'Unknown error'
-        }`,
+        `Could not reconcile ${attempt.provider} payment ${attempt.reference}: ${reason}`,
+      );
+
+      await this.scheduleRetry(
+        attempt,
+        token,
+        reason,
       );
     }
   }

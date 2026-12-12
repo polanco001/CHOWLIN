@@ -3,16 +3,16 @@ import * as Crypto from "expo-crypto";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    FlatList,
-    Modal,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -152,7 +152,7 @@ export default function CheckoutScreen() {
     }
 
     if (!selectedPoint) {
-      Alert.alert("Delivery location", "Please select a drop-off point.");
+      Alert.alert("Drop-off point", "Choose where we should deliver.");
       return;
     }
 
@@ -230,144 +230,127 @@ export default function CheckoutScreen() {
     }
   };
 
+  const header = (
+    <View style={styles.header}>
+      <Pressable
+        onPress={() => router.back()}
+        style={styles.backButton}
+        hitSlop={10}
+        accessibilityRole="button"
+        accessibilityLabel="Go back"
+      >
+        <Ionicons name="arrow-back" size={24} color={theme.textDark} />
+      </Pressable>
+      <Text style={styles.headerTitle}>Checkout</Text>
+    </View>
+  );
+
   if (cart.length === 0) {
     return (
       <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
-        <View style={styles.header}>
-          <Pressable onPress={() => router.back()} style={styles.backButton}>
-            <Ionicons name="arrow-back" size={23} color={theme.textDark} />
-          </Pressable>
-          <Text style={styles.headerTitle}>Checkout</Text>
-          <View style={{ width: 40 }} />
-        </View>
+        {header}
 
         <View style={styles.emptyContainer}>
-          <Ionicons name="basket-outline" size={48} color={theme.textLight} />
           <Text style={styles.emptyTitle}>Your basket is empty</Text>
-          <Pressable onPress={() => router.back()} style={styles.primaryButton}>
-            <Text style={styles.primaryButtonText}>Back to shopping</Text>
+          <Text style={styles.emptyBody}>
+            Add something from a vendor before checking out.
+          </Text>
+          <Pressable
+            onPress={() => router.back()}
+            style={({ pressed }) => [
+              styles.primaryButton,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.primaryButtonText}>Back to food</Text>
           </Pressable>
         </View>
       </SafeAreaView>
     );
   }
 
+  const continueDisabled =
+    loading || quoting || deliveryFeeKobo === null || !!quoteError;
+
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={23} color={theme.textDark} />
-        </Pressable>
-        <Text style={styles.headerTitle}>Checkout</Text>
-        <View style={{ width: 40 }} />
-      </View>
+      {header}
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.intro}>
-          <Text style={styles.eyebrow}>ALMOST THERE</Text>
-          <Text style={styles.pageTitle}>Where should we deliver?</Text>
-          <Text style={styles.subtitle}>
-            Confirm your delivery details before proceeding to payment.
-          </Text>
-        </View>
+        <Text style={styles.sectionTitle}>Delivery</Text>
 
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <View style={styles.sectionIcon}>
-              <Ionicons name="location" size={20} color={theme.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Delivery location</Text>
-              <Text style={styles.sectionSubtitle}>
-                Choose your campus drop-off point
-              </Text>
-            </View>
-          </View>
+        <Text style={styles.label}>Drop-off point</Text>
 
-          <Text style={styles.label}>Drop-off point *</Text>
-
-          {zonesLoading ? (
-            <ActivityIndicator color={theme.primary} />
-          ) : (
-            <Pressable
-              style={styles.dropdown}
-              onPress={() => setShowDropdown(true)}
+        {zonesLoading ? (
+          <ActivityIndicator
+            color={theme.primary}
+            style={styles.dropdownLoader}
+          />
+        ) : (
+          <Pressable
+            style={styles.dropdown}
+            onPress={() => setShowDropdown(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Choose drop-off point"
+          >
+            <Text
+              style={[
+                styles.dropdownText,
+                !selectedPoint && styles.placeholder,
+              ]}
+              numberOfLines={1}
             >
-              <Ionicons
-                name="navigate-outline"
-                size={19}
-                color={theme.primary}
-              />
-              <Text
-                style={[
-                  styles.dropdownText,
-                  !selectedPoint && styles.placeholder,
-                ]}
-              >
-                {selectedPoint
-                  ? `${selectedPoint.name} · ${selectedPoint.zone_name}`
-                  : "Select a drop-off point"}
-              </Text>
-              <Ionicons name="chevron-down" size={19} color={theme.textGray} />
-            </Pressable>
-          )}
+              {selectedPoint
+                ? `${selectedPoint.name}, ${selectedPoint.zone_name}`
+                : "Choose a drop-off point"}
+            </Text>
+            <Ionicons name="chevron-down" size={18} color={theme.textGray} />
+          </Pressable>
+        )}
 
-          <Text style={styles.label}>Block, room or landmark *</Text>
-          <TextInput
-            style={styles.input}
-            value={address}
-            onChangeText={setAddress}
-            placeholder="e.g. Block B, Room 12"
-            placeholderTextColor={theme.textLight}
-          />
+        <Text style={styles.label}>Block, room or landmark</Text>
+        <TextInput
+          style={styles.input}
+          value={address}
+          onChangeText={setAddress}
+          placeholder="Block B, Room 12"
+          placeholderTextColor={theme.textLight}
+        />
 
-          <Text style={styles.label}>Phone number *</Text>
-          <TextInput
-            style={styles.input}
-            value={phone}
-            onChangeText={setPhone}
-            placeholder="08012345678"
-            placeholderTextColor={theme.textLight}
-            keyboardType="phone-pad"
-            maxLength={15}
-          />
+        <Text style={styles.label}>Phone number</Text>
+        <TextInput
+          style={styles.input}
+          value={phone}
+          onChangeText={setPhone}
+          placeholder="08012345678"
+          placeholderTextColor={theme.textLight}
+          keyboardType="phone-pad"
+          maxLength={15}
+        />
 
-          <Text style={styles.label}>Delivery instructions</Text>
-          <TextInput
-            style={[styles.input, styles.noteInput]}
-            value={note}
-            onChangeText={setNote}
-            placeholder="Anything the rider should know? (optional)"
-            placeholderTextColor={theme.textLight}
-            multiline
-          />
-        </View>
+        <Text style={styles.label}>Note for the rider (optional)</Text>
+        <TextInput
+          style={[styles.input, styles.noteInput]}
+          value={note}
+          onChangeText={setNote}
+          placeholder="Gate code, who to ask for"
+          placeholderTextColor={theme.textLight}
+          multiline
+        />
 
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <View style={styles.sectionIcon}>
-              <Ionicons
-                name="receipt-outline"
-                size={20}
-                color={theme.primary}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sectionTitle}>Your order</Text>
-              <Text style={styles.sectionSubtitle}>
-                From {cart[0]?.vendor || "your vendor"}
-              </Text>
-            </View>
-          </View>
+        <View style={styles.orderSection}>
+          <Text style={styles.sectionTitle}>Your order</Text>
+          <Text style={styles.sectionMeta}>
+            From {cart[0]?.vendor || "your vendor"}
+          </Text>
 
           {cart.map((item) => (
             <View key={item.id} style={styles.orderItem}>
-              <View style={styles.quantityBadge}>
-                <Text style={styles.quantityBadgeText}>{item.quantity}×</Text>
-              </View>
+              <Text style={styles.orderItemQty}>{item.quantity} ×</Text>
               <Text style={styles.orderItemName}>{item.name}</Text>
               <Text style={styles.orderItemPrice}>
                 {formatNaira(item.price * item.quantity)}
@@ -388,7 +371,7 @@ export default function CheckoutScreen() {
               <ActivityIndicator size="small" color={theme.primary} />
             ) : deliveryFeeKobo === null ? (
               <Text style={styles.pendingText}>
-                {selectedPoint ? "Unavailable" : "Select location"}
+                {selectedPoint ? "Unavailable" : "Choose a drop-off point"}
               </Text>
             ) : (
               <Text style={styles.summaryValue}>
@@ -407,47 +390,24 @@ export default function CheckoutScreen() {
           )}
 
           {!!quoteError && <Text style={styles.errorText}>{quoteError}</Text>}
-
-          <View style={styles.summaryDivider} />
-
-          <View style={styles.totalRow}>
-            <Text style={styles.totalLabel}>Total</Text>
-            <Text style={styles.totalValue}>
-              {deliveryFeeKobo === null ? "—" : formatNaira(totalNaira)}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.secureNote}>
-          <Ionicons
-            name="shield-checkmark-outline"
-            size={19}
-            color={theme.primary}
-          />
-          <Text style={styles.secureText}>
-            Your final order total is calculated and confirmed securely by
-            Chowlin.
-          </Text>
         </View>
       </ScrollView>
 
       <View style={styles.footer}>
         <View style={styles.footerTotal}>
-          <Text style={styles.footerCaption}>TOTAL TO PAY</Text>
+          <Text style={styles.footerCaption}>Total</Text>
           <Text style={styles.footerAmount}>
-            {deliveryFeeKobo === null ? "—" : formatNaira(totalNaira)}
+            {deliveryFeeKobo === null ? "Pending" : formatNaira(totalNaira)}
           </Text>
         </View>
 
         <Pressable
-          style={[
+          style={({ pressed }) => [
             styles.continueButton,
-            (loading || quoting || deliveryFeeKobo === null || !!quoteError) &&
-              styles.disabledButton,
+            continueDisabled && styles.disabledButton,
+            pressed && !continueDisabled && styles.pressed,
           ]}
-          disabled={
-            loading || quoting || deliveryFeeKobo === null || !!quoteError
-          }
+          disabled={continueDisabled}
           onPress={handleContinue}
         >
           {loading ? (
@@ -465,58 +425,56 @@ export default function CheckoutScreen() {
         onRequestClose={() => setShowDropdown(false)}
       >
         <View style={styles.modalOverlay}>
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => setShowDropdown(false)}
+            accessibilityLabel="Close drop-off list"
+          />
+
           <View style={styles.modalContent}>
             <View style={styles.modalHandle} />
-            <Text style={styles.modalTitle}>Choose drop-off point</Text>
-            <Text style={styles.modalSubtitle}>
-              Select where the rider should meet you.
-            </Text>
+            <Text style={styles.modalTitle}>Drop-off point</Text>
 
             {dropoffPoints.length === 0 ? (
               <Text style={styles.emptyPoints}>
-                No drop-off points are currently available.
+                No drop-off points are available right now.
               </Text>
             ) : (
               <FlatList
                 data={dropoffPoints}
                 keyExtractor={(item) => item.id}
-                renderItem={({ item }) => (
-                  <Pressable
-                    style={styles.modalItem}
-                    onPress={() => {
-                      setSelectedPoint(item);
-                      setShowDropdown(false);
-                    }}
-                  >
-                    <View style={styles.modalPointIcon}>
-                      <Ionicons
-                        name="location-outline"
-                        size={19}
-                        color={theme.primary}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.modalItemName}>{item.name}</Text>
-                      <Text style={styles.modalItemZone}>{item.zone_name}</Text>
-                    </View>
-                    {selectedPoint?.id === item.id && (
-                      <Ionicons
-                        name="checkmark-circle"
-                        size={22}
-                        color={theme.primary}
-                      />
-                    )}
-                  </Pressable>
-                )}
+                renderItem={({ item }) => {
+                  const selected = selectedPoint?.id === item.id;
+
+                  return (
+                    <Pressable
+                      style={({ pressed }) => [
+                        styles.modalItem,
+                        pressed && styles.pressed,
+                      ]}
+                      onPress={() => {
+                        setSelectedPoint(item);
+                        setShowDropdown(false);
+                      }}
+                    >
+                      <View style={styles.modalItemText}>
+                        <Text style={styles.modalItemName}>{item.name}</Text>
+                        <Text style={styles.modalItemZone}>
+                          {item.zone_name}
+                        </Text>
+                      </View>
+                      {selected && (
+                        <Ionicons
+                          name="checkmark"
+                          size={20}
+                          color={theme.primary}
+                        />
+                      )}
+                    </Pressable>
+                  );
+                }}
               />
             )}
-
-            <Pressable
-              style={styles.cancelButton}
-              onPress={() => setShowDropdown(false)}
-            >
-              <Text style={styles.cancelButtonText}>Cancel</Text>
-            </Pressable>
           </View>
         </View>
       </Modal>
@@ -527,341 +485,290 @@ export default function CheckoutScreen() {
 function createStyles(t: Theme) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: t.background },
+    pressed: { opacity: 0.8 },
+
     header: {
-      height: 58,
-      paddingHorizontal: 17,
+      height: 56,
+      paddingHorizontal: 16,
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
-      borderBottomWidth: 1,
-      borderBottomColor: t.hairline,
+      gap: 12,
     },
     backButton: {
-      width: 40,
+      width: 36,
       height: 40,
       justifyContent: "center",
-      alignItems: "flex-start",
     },
     headerTitle: {
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 22,
+      letterSpacing: -0.4,
       color: t.textDark,
-      fontSize: 18,
-      fontWeight: "900",
     },
+
     scrollContent: {
-      padding: 18,
-      paddingBottom: 25,
-    },
-    intro: { marginTop: 9, marginBottom: 22 },
-    eyebrow: {
-      color: t.primary,
-      fontSize: 10,
-      fontWeight: "900",
-      letterSpacing: 1.5,
-      marginBottom: 7,
-    },
-    pageTitle: {
-      color: t.textDark,
-      fontSize: 24,
-      fontWeight: "900",
-      letterSpacing: -0.5,
-    },
-    subtitle: {
-      color: t.textGray,
-      fontSize: 13,
-      lineHeight: 20,
-      marginTop: 7,
-    },
-    sectionCard: {
-      backgroundColor: t.card,
-      borderRadius: 19,
-      padding: 17,
-      marginBottom: 15,
-      borderWidth: 1,
-      borderColor: t.border,
-    },
-    sectionHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      marginBottom: 21,
-      gap: 11,
-    },
-    sectionIcon: {
-      width: 42,
-      height: 42,
-      borderRadius: 13,
-      backgroundColor: t.primary + "12",
-      alignItems: "center",
-      justifyContent: "center",
+      paddingHorizontal: 20,
+      paddingTop: 8,
+      paddingBottom: 32,
     },
     sectionTitle: {
-      fontSize: 16,
-      fontWeight: "900",
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 20,
+      letterSpacing: -0.3,
       color: t.textDark,
+      marginBottom: 14,
     },
-    sectionSubtitle: {
-      fontSize: 11,
+    sectionMeta: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
       color: t.textGray,
-      marginTop: 3,
+      marginTop: -10,
+      marginBottom: 8,
     },
     label: {
-      fontSize: 12,
-      fontWeight: "700",
+      fontFamily: "Inter_500Medium",
+      fontSize: 13,
       color: t.textGray,
-      marginBottom: 8,
-      marginTop: 5,
+      marginBottom: 6,
+    },
+    dropdownLoader: {
+      alignSelf: "flex-start",
+      marginBottom: 18,
     },
     dropdown: {
-      minHeight: 53,
-      paddingHorizontal: 13,
+      height: 48,
+      paddingHorizontal: 14,
       borderWidth: 1,
       borderColor: t.border,
-      backgroundColor: t.background,
-      borderRadius: 13,
+      backgroundColor: t.card,
+      borderRadius: 10,
       flexDirection: "row",
       alignItems: "center",
       gap: 10,
-      marginBottom: 16,
+      marginBottom: 18,
     },
     dropdownText: {
       flex: 1,
+      fontFamily: "Inter_500Medium",
+      fontSize: 15,
       color: t.textDark,
-      fontSize: 13,
-      fontWeight: "700",
     },
-    placeholder: { color: t.textLight, fontWeight: "500" },
+    placeholder: {
+      fontFamily: "Inter_400Regular",
+      color: t.textLight,
+    },
     input: {
-      minHeight: 51,
-      borderRadius: 13,
+      height: 48,
+      borderRadius: 10,
       borderWidth: 1,
       borderColor: t.border,
-      backgroundColor: t.background,
+      backgroundColor: t.card,
       paddingHorizontal: 14,
-      fontSize: 13,
+      fontFamily: "Inter_400Regular",
+      fontSize: 15,
       color: t.textDark,
-      marginBottom: 15,
+      marginBottom: 18,
     },
     noteInput: {
-      minHeight: 75,
+      height: 88,
       textAlignVertical: "top",
-      paddingTop: 14,
+      paddingTop: 13,
+    },
+
+    orderSection: {
+      marginTop: 18,
+      paddingTop: 24,
+      borderTopWidth: 1,
+      borderTopColor: t.hairline,
     },
     orderItem: {
       flexDirection: "row",
-      alignItems: "center",
-      paddingVertical: 11,
-      gap: 10,
+      alignItems: "baseline",
+      paddingVertical: 8,
+      gap: 8,
     },
-    quantityBadge: {
-      minWidth: 30,
-      height: 27,
-      borderRadius: 8,
-      backgroundColor: t.primary + "12",
-      alignItems: "center",
-      justifyContent: "center",
-      paddingHorizontal: 5,
-    },
-    quantityBadgeText: {
-      color: t.primary,
-      fontSize: 11,
-      fontWeight: "900",
+    orderItemQty: {
+      minWidth: 28,
+      fontFamily: "Inter_400Regular",
+      fontSize: 14,
+      color: t.textGray,
     },
     orderItemName: {
       flex: 1,
+      fontFamily: "Inter_500Medium",
+      fontSize: 15,
       color: t.textDark,
-      fontSize: 13,
-      fontWeight: "600",
     },
     orderItemPrice: {
+      fontFamily: "Inter_500Medium",
+      fontSize: 15,
       color: t.textDark,
-      fontSize: 13,
-      fontWeight: "800",
     },
     summaryDivider: {
       height: 1,
       backgroundColor: t.hairline,
-      marginVertical: 13,
+      marginVertical: 12,
     },
     summaryRow: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      marginBottom: 13,
+      marginBottom: 10,
       gap: 10,
     },
-    summaryLabel: { color: t.textGray, fontSize: 13 },
-    summaryValue: {
-      color: t.textDark,
-      fontSize: 13,
-      fontWeight: "700",
-    },
-    pendingText: { color: t.textLight, fontSize: 11 },
-    errorText: {
-      color: "#DC2626",
-      fontSize: 12,
-      marginBottom: 10,
-    },
-    totalRow: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-    },
-    totalLabel: {
-      color: t.textDark,
-      fontSize: 16,
-      fontWeight: "900",
-    },
-    totalValue: {
-      color: t.primary,
-      fontSize: 21,
-      fontWeight: "900",
-    },
-    secureNote: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 9,
-      paddingHorizontal: 5,
-      marginTop: 2,
-      marginBottom: 8,
-    },
-    secureText: {
-      flex: 1,
+    summaryLabel: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 14,
       color: t.textGray,
-      fontSize: 11,
-      lineHeight: 17,
     },
+    summaryValue: {
+      fontFamily: "Inter_500Medium",
+      fontSize: 14,
+      color: t.textDark,
+    },
+    pendingText: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 14,
+      color: t.textLight,
+    },
+    errorText: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
+      lineHeight: 19,
+      color: "#C62828",
+      marginTop: 2,
+    },
+
     footer: {
       backgroundColor: t.background,
       borderTopWidth: 1,
       borderTopColor: t.hairline,
-      paddingHorizontal: 18,
-      paddingTop: 13,
-      paddingBottom: 14,
+      paddingHorizontal: 20,
+      paddingVertical: 12,
       flexDirection: "row",
       alignItems: "center",
-      gap: 13,
+      gap: 16,
     },
     footerTotal: { flex: 1 },
     footerCaption: {
-      color: t.textLight,
-      fontSize: 9,
-      fontWeight: "900",
-      letterSpacing: 1,
-      marginBottom: 4,
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
+      color: t.textGray,
     },
     footerAmount: {
+      fontFamily: "Outfit_700Bold",
+      fontSize: 22,
+      letterSpacing: -0.4,
       color: t.textDark,
-      fontSize: 19,
-      fontWeight: "900",
+      marginTop: 1,
     },
     continueButton: {
-      flex: 1.55,
-      height: 53,
-      borderRadius: 15,
+      flex: 1.3,
+      height: 50,
+      borderRadius: 10,
       backgroundColor: t.primary,
       alignItems: "center",
       justifyContent: "center",
     },
-    disabledButton: { opacity: 0.45 },
+    disabledButton: { opacity: 0.4 },
     continueButtonText: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 15,
       color: "#FFFFFF",
-      fontSize: 13,
-      fontWeight: "900",
-      textAlign: "center",
     },
+
     emptyContainer: {
       flex: 1,
-      alignItems: "center",
       justifyContent: "center",
-      padding: 25,
+      paddingHorizontal: 28,
+      paddingBottom: 80,
     },
     emptyTitle: {
-      fontSize: 18,
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 22,
+      letterSpacing: -0.3,
       color: t.textDark,
-      fontWeight: "900",
-      marginTop: 15,
+      marginBottom: 6,
+    },
+    emptyBody: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 14,
+      lineHeight: 21,
+      color: t.textGray,
     },
     primaryButton: {
+      alignSelf: "flex-start",
+      marginTop: 22,
       backgroundColor: t.primary,
       paddingHorizontal: 22,
-      paddingVertical: 13,
-      borderRadius: 13,
-      marginTop: 20,
+      height: 46,
+      borderRadius: 10,
+      alignItems: "center",
+      justifyContent: "center",
     },
     primaryButtonText: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 14,
       color: "#FFFFFF",
-      fontWeight: "800",
     },
+
     modalOverlay: {
       flex: 1,
-      backgroundColor: "rgba(0,0,0,0.48)",
+      backgroundColor: "rgba(0,0,0,0.4)",
       justifyContent: "flex-end",
+    },
+    modalBackdrop: {
+      flex: 1,
     },
     modalContent: {
       backgroundColor: t.background,
-      borderTopLeftRadius: 25,
-      borderTopRightRadius: 25,
-      padding: 20,
-      maxHeight: "75%",
+      borderTopLeftRadius: 16,
+      borderTopRightRadius: 16,
+      paddingHorizontal: 20,
+      paddingTop: 12,
+      paddingBottom: 24,
+      maxHeight: "70%",
     },
     modalHandle: {
-      width: 40,
+      width: 36,
       height: 4,
-      borderRadius: 3,
+      borderRadius: 2,
       backgroundColor: t.border,
       alignSelf: "center",
-      marginBottom: 19,
+      marginBottom: 16,
     },
     modalTitle: {
-      fontSize: 19,
-      fontWeight: "900",
+      fontFamily: "Outfit_600SemiBold",
+      fontSize: 20,
+      letterSpacing: -0.3,
       color: t.textDark,
-    },
-    modalSubtitle: {
-      fontSize: 12,
-      color: t.textGray,
-      marginTop: 5,
-      marginBottom: 15,
+      marginBottom: 6,
     },
     emptyPoints: {
-      textAlign: "center",
+      fontFamily: "Inter_400Regular",
+      fontSize: 14,
       color: t.textGray,
-      paddingVertical: 25,
+      paddingVertical: 24,
     },
     modalItem: {
       flexDirection: "row",
       alignItems: "center",
-      paddingVertical: 13,
+      paddingVertical: 14,
       borderBottomWidth: 1,
       borderBottomColor: t.hairline,
       gap: 12,
     },
-    modalPointIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      backgroundColor: t.primary + "12",
-      justifyContent: "center",
-      alignItems: "center",
-    },
+    modalItemText: { flex: 1 },
     modalItemName: {
+      fontFamily: "Inter_500Medium",
+      fontSize: 15,
       color: t.textDark,
-      fontSize: 14,
-      fontWeight: "800",
     },
     modalItemZone: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
       color: t.textGray,
-      fontSize: 11,
-      marginTop: 3,
-    },
-    cancelButton: {
-      alignItems: "center",
-      paddingVertical: 15,
-      marginTop: 8,
-    },
-    cancelButtonText: {
-      color: t.textGray,
-      fontSize: 14,
-      fontWeight: "800",
+      marginTop: 2,
     },
   });
 }

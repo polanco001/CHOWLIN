@@ -1,5 +1,10 @@
 
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { timingSafeEqual } from 'crypto';
 import {
@@ -10,10 +15,23 @@ import {
   VerifiedPayment,
 } from './payment-provider.interface';
 
+class FlutterwaveApiError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: number,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = 'FlutterwaveApiError';
+  }
+}
+
 @Injectable()
 export class FlutterwaveProvider implements IPaymentProvider {
   private readonly logger = new Logger(FlutterwaveProvider.name);
   private readonly baseUrl = 'https://api.flutterwave.com/v3';
+  private readonly checkoutHost = 'checkout.flutterwave.com';
+
   private readonly secretKey: string;
   private readonly webhookHash: string;
 
@@ -22,10 +40,10 @@ export class FlutterwaveProvider implements IPaymentProvider {
 
   constructor(private readonly configService: ConfigService) {
     this.secretKey =
-      this.configService.get<string>('FLW_SECRET_KEY') ?? '';
+      this.configService.get<string>('FLW_SECRET_KEY')?.trim() ?? '';
 
     this.webhookHash =
-      this.configService.get<string>('FLW_WEBHOOK_HASH') ?? '';
+      this.configService.get<string>('FLW_WEBHOOK_HASH')?.trim() ?? '';
 
     if (!this.secretKey) {
       this.logger.warn('FLW_SECRET_KEY is not configured');
@@ -40,26 +58,30 @@ export class FlutterwaveProvider implements IPaymentProvider {
     input: CreatePaymentInput,
   ): Promise<PaymentSession> {
     if (!this.secretKey) {
-      throw new Error('Flutterwave secret key is not configured');
+      throw new ServiceUnavailableException(
+        'Flutterwave credentials are not configured',
+      );
     }
 
     if (input.method !== 'hosted_checkout') {
-      throw new Error('Unsupported Flutterwave checkout method');
+      throw new BadRequestException(
+        'Unsupported Flutterwave checkout method',
+      );
     }
 
     if (
       !Number.isSafeInteger(input.amountKobo) ||
       input.amountKobo < 100
     ) {
-      throw new Error('Invalid payment amount');
+      throw new BadRequestException('Invalid payment amount');
     }
 
-    const amountNaira = input.amountKobo / 100;
+    const amountNaira = this.koboToNaira(input.amountKobo);
 
-    const response = await this.requestFlutterwave(
-      '/payments',
-      'POST',
-      {
+    let response: any;
+
+    try {
+      response = await this.requestFlutterwave('/payments', 'POST', {
         tx_ref: input.reference,
         amount: amountNaira,
         currency: 'NGN',
@@ -72,22 +94,38 @@ export class FlutterwaveProvider implements IPaymentProvider {
           title: 'Chowlin',
           description: 'Payment for Chowlin',
         },
-      },
-    );
+      });
+    } catch (error) {
+      this.logger.error(
+        `Flutterwave checkout creation failed: ${this.errorMessage(error)}`,
+      );
+
+      if (error instanceof FlutterwaveApiError) {
+        if (error.statusCode === 400 || error.statusCode === 422) {
+          throw new BadRequestException(
+            'Flutterwave rejected the checkout request',
+          );
+        }
+      }
+
+      throw new ServiceUnavailableException(
+        'Flutterwave checkout is temporarily unavailable. The payment attempt remains unresolved.',
+      );
+    }
 
     const checkoutUrl = response?.data?.link;
 
     if (
       response?.status !== 'success' ||
       typeof checkoutUrl !== 'string' ||
-      !checkoutUrl.startsWith('https://')
+      !this.isValidCheckoutUrl(checkoutUrl)
     ) {
       this.logger.error(
-        'Flutterwave did not return a valid hosted checkout link',
+        'Flutterwave did not return a valid hosted checkout URL',
       );
 
-      throw new Error(
-        response?.message || 'Unable to create Flutterwave checkout',
+      throw new ServiceUnavailableException(
+        'Flutterwave did not return a valid checkout session',
       );
     }
 
@@ -100,7 +138,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
   async verifyPayment(
     providerReference: string,
   ): Promise<VerifiedPayment> {
-    if (!providerReference || !/^\d+$/.test(providerReference)) {
+    if (!/^\d+$/.test(providerReference ?? '')) {
       return {
         isSuccessful: false,
         retryable: false,
@@ -120,24 +158,20 @@ export class FlutterwaveProvider implements IPaymentProvider {
         providerReference,
       );
     } catch (error) {
-      this.logger.error(
+      return this.verificationError(
+        error,
         'Flutterwave transaction verification failed',
-        error instanceof Error ? error.stack : String(error),
       );
-
-      return {
-        isSuccessful: false,
-        retryable: true,
-        outcome: 'unknown',
-        reason: 'Unable to verify Flutterwave transaction',
-      };
     }
   }
 
   async verifyPaymentByReference(
     reference: string,
   ): Promise<VerifiedPayment> {
-    if (!reference) {
+    if (
+      typeof reference !== 'string' ||
+      !reference.trim()
+    ) {
       return {
         isSuccessful: false,
         retryable: false,
@@ -146,59 +180,70 @@ export class FlutterwaveProvider implements IPaymentProvider {
       };
     }
 
+    const normalizedReference = reference.trim();
+
     try {
       const response = await this.requestFlutterwave(
-        `/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`,
+        `/transactions/verify_by_reference?tx_ref=${encodeURIComponent(normalizedReference)}`,
         'GET',
       );
 
       const transaction = response?.data;
 
       const providerReference =
-        transaction?.id !== undefined && transaction?.id !== null
+        transaction?.id !== undefined &&
+        transaction?.id !== null
           ? String(transaction.id)
           : '';
+
+      if (!providerReference) {
+        return {
+          isSuccessful: false,
+          retryable: true,
+          outcome: 'unknown',
+          reason:
+            'Flutterwave reference verification returned no transaction ID',
+        };
+      }
 
       return this.parseVerifiedTransaction(
         response,
         providerReference,
-        reference,
+        normalizedReference,
       );
     } catch (error) {
-      this.logger.error(
+      return this.verificationError(
+        error,
         'Flutterwave reference verification failed',
-        error instanceof Error ? error.stack : String(error),
       );
-
-      return {
-        isSuccessful: false,
-        retryable: true,
-        outcome: 'unknown',
-        reason: 'Unable to verify Flutterwave payment reference',
-      };
     }
   }
 
   verifyWebhookSignature(
-    payload: any,
+    _payload: any,
     signature: string,
   ): boolean {
-    if (!this.webhookHash || !signature) {
+    if (!this.webhookHash) {
+      throw new ServiceUnavailableException(
+        'Flutterwave webhook verification is not configured',
+      );
+    }
+
+    if (
+      typeof signature !== 'string' ||
+      !signature.trim()
+    ) {
       return false;
     }
 
-    try {
-      const received = Buffer.from(signature, 'utf8');
-      const expected = Buffer.from(this.webhookHash, 'utf8');
+    const received = Buffer.from(signature.trim(), 'utf8');
+    const expected = Buffer.from(this.webhookHash, 'utf8');
 
-      if (received.length !== expected.length) {
-        return false;
-      }
-
-      return timingSafeEqual(received, expected);
-    } catch {
+    if (received.length !== expected.length) {
       return false;
     }
+
+    return timingSafeEqual(received, expected);
   }
 
   private parseVerifiedTransaction(
@@ -212,7 +257,8 @@ export class FlutterwaveProvider implements IPaymentProvider {
         retryable: true,
         outcome: 'unknown',
         reason:
-          response?.message || 'Flutterwave verification was unsuccessful',
+          response?.message ??
+          'Flutterwave verification was unsuccessful',
       };
     }
 
@@ -220,7 +266,9 @@ export class FlutterwaveProvider implements IPaymentProvider {
 
     const transactionStatus = String(
       transaction.status ?? '',
-    ).toLowerCase();
+    )
+      .trim()
+      .toLowerCase();
 
     if (transactionStatus !== 'successful') {
       if (transactionStatus === 'pending') {
@@ -233,9 +281,12 @@ export class FlutterwaveProvider implements IPaymentProvider {
       }
 
       if (
-        transactionStatus === 'failed' ||
-        transactionStatus === 'cancelled' ||
-        transactionStatus === 'canceled'
+        [
+          'failed',
+          'cancelled',
+          'canceled',
+          'reversed',
+        ].includes(transactionStatus)
       ) {
         return {
           isSuccessful: false,
@@ -254,7 +305,8 @@ export class FlutterwaveProvider implements IPaymentProvider {
     }
 
     const providerReference =
-      transaction.id !== undefined && transaction.id !== null
+      transaction.id !== undefined &&
+      transaction.id !== null
         ? String(transaction.id)
         : '';
 
@@ -270,7 +322,10 @@ export class FlutterwaveProvider implements IPaymentProvider {
       };
     }
 
-    const reference = String(transaction.tx_ref ?? '');
+    const reference =
+      typeof transaction.tx_ref === 'string'
+        ? transaction.tx_ref.trim()
+        : '';
 
     if (!reference) {
       return {
@@ -281,7 +336,10 @@ export class FlutterwaveProvider implements IPaymentProvider {
       };
     }
 
-    if (expectedReference && reference !== expectedReference) {
+    if (
+      expectedReference &&
+      reference !== expectedReference
+    ) {
       return {
         isSuccessful: false,
         retryable: false,
@@ -303,18 +361,19 @@ export class FlutterwaveProvider implements IPaymentProvider {
       };
     }
 
-    const amount = Number(transaction.amount);
+    const amountKobo = this.parseNairaToKobo(
+      transaction.amount,
+    );
 
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (amountKobo === null || amountKobo < 1) {
       return {
         isSuccessful: false,
         retryable: false,
         outcome: 'unknown',
-        reason: 'Flutterwave transaction amount is invalid',
+        reason:
+          'Flutterwave transaction amount is invalid or has more than two decimal places',
       };
     }
-
-    const amountKobo = Math.round(amount * 100);
 
     const method = this.parsePaymentMethod(
       transaction.payment_type,
@@ -325,7 +384,8 @@ export class FlutterwaveProvider implements IPaymentProvider {
         isSuccessful: false,
         retryable: false,
         outcome: 'unknown',
-        reason: 'Flutterwave payment method is not supported by Chowlin',
+        reason:
+          'Flutterwave payment method is not supported by Chowlin',
       };
     }
 
@@ -343,6 +403,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
     providerMethod: unknown,
   ): PaymentMethod | null {
     const method = String(providerMethod ?? '')
+      .trim()
       .toLowerCase()
       .replace(/[\s-]/g, '_');
 
@@ -352,6 +413,7 @@ export class FlutterwaveProvider implements IPaymentProvider {
 
       case 'bank_transfer':
       case 'banktransfer':
+      case 'account':
         return 'bank_transfer';
 
       case 'ussd':
@@ -369,13 +431,125 @@ export class FlutterwaveProvider implements IPaymentProvider {
     }
   }
 
+  private parseNairaToKobo(value: unknown): number | null {
+    if (
+      typeof value !== 'string' &&
+      typeof value !== 'number'
+    ) {
+      return null;
+    }
+
+    const amount = String(value).trim();
+
+    if (!/^\d+(?:\.\d{1,2})?$/.test(amount)) {
+      return null;
+    }
+
+    const [nairaPart, koboPart = ''] = amount.split('.');
+    const koboString = `${nairaPart}${koboPart.padEnd(2, '0')}`;
+
+    try {
+      const result = BigInt(koboString);
+
+      if (result > BigInt(Number.MAX_SAFE_INTEGER)) {
+        return null;
+      }
+
+      return Number(result);
+    } catch {
+      return null;
+    }
+  }
+
+  private koboToNaira(amountKobo: number): string {
+    const naira = Math.floor(amountKobo / 100);
+    const kobo = String(amountKobo % 100).padStart(2, '0');
+
+    return `${naira}.${kobo}`;
+  }
+
+  private isValidCheckoutUrl(value: string): boolean {
+    try {
+      const url = new URL(value);
+
+      return (
+        url.protocol === 'https:' &&
+        url.hostname === this.checkoutHost &&
+        (url.port === '' || url.port === '443') &&
+        !url.username &&
+        !url.password
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private verificationError(
+    error: unknown,
+    logMessage: string,
+  ): VerifiedPayment {
+    const message = this.errorMessage(error);
+
+    this.logger.error(
+      `${logMessage}: ${message}`,
+    );
+
+    if (
+      error instanceof FlutterwaveApiError &&
+      [400, 404].includes(error.statusCode) &&
+      /no transaction/i.test(error.message)
+    ) {
+      return {
+        isSuccessful: false,
+        retryable: true,
+        outcome: 'pending',
+        reason: 'No Flutterwave transaction yet',
+      };
+    }
+
+    if (error instanceof FlutterwaveApiError) {
+      return {
+        isSuccessful: false,
+        retryable: error.retryable,
+        outcome: 'unknown',
+        reason: error.retryable
+          ? 'Flutterwave verification is temporarily unavailable'
+          : 'Flutterwave rejected the verification request; manual investigation may be required',
+      };
+    }
+
+    if (error instanceof ServiceUnavailableException) {
+      return {
+        isSuccessful: false,
+        retryable: true,
+        outcome: 'unknown',
+        reason: 'Flutterwave configuration or service is unavailable',
+      };
+    }
+
+    return {
+      isSuccessful: false,
+      retryable: true,
+      outcome: 'unknown',
+      reason: 'Unable to verify Flutterwave payment due to a network or unexpected error',
+    };
+  }
+
+  private errorMessage(error: unknown): string {
+    return error instanceof Error
+      ? error.message
+      : String(error);
+  }
+
   private async requestFlutterwave(
     path: string,
     method: 'GET' | 'POST',
     body?: Record<string, unknown>,
   ): Promise<any> {
     if (!this.secretKey) {
-      throw new Error('Flutterwave secret key is not configured');
+      throw new ServiceUnavailableException(
+        'Flutterwave secret key is not configured',
+      );
     }
 
     const controller = new AbortController();
@@ -385,36 +559,95 @@ export class FlutterwaveProvider implements IPaymentProvider {
     }, 30000);
 
     try {
-      const response = await fetch(`${this.baseUrl}${path}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${this.secretKey}`,
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: controller.signal,
-      });
+      let response: Response;
+
+      try {
+        response = await fetch(`${this.baseUrl}${path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${this.secretKey}`,
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const code =
+          typeof error === 'object' &&
+          error !== null &&
+          'cause' in error &&
+          typeof error.cause === 'object' &&
+          error.cause !== null &&
+          'code' in error.cause
+            ? String(error.cause.code)
+            : '';
+
+        const retryableCodes = [
+          'ECONNRESET',
+          'ECONNREFUSED',
+          'ENOTFOUND',
+          'EAI_AGAIN',
+          'ETIMEDOUT',
+          'UND_ERR_CONNECT_TIMEOUT',
+          'UND_ERR_HEADERS_TIMEOUT',
+        ];
+
+        if (
+          controller.signal.aborted ||
+          retryableCodes.includes(code)
+        ) {
+          throw new FlutterwaveApiError(
+            'Flutterwave request timed out or the network is unavailable',
+            0,
+            true,
+          );
+        }
+
+        throw new FlutterwaveApiError(
+          'Could not connect to Flutterwave',
+          0,
+          true,
+        );
+      }
 
       const responseText = await response.text();
 
       let data: any;
 
       try {
-        data = responseText ? JSON.parse(responseText) : {};
+        data = responseText
+          ? JSON.parse(responseText)
+          : {};
       } catch {
-        throw new Error('Flutterwave returned an invalid response');
+        throw new FlutterwaveApiError(
+          'Flutterwave returned an invalid response',
+          response.status,
+          response.status >= 500,
+        );
       }
 
       if (!response.ok) {
         const message =
-          data?.message ||
-          data?.error ||
+          data?.message ??
+          data?.error ??
           `Flutterwave request failed with HTTP ${response.status}`;
 
-        this.logger.error(`Flutterwave API error: ${message}`);
+        const retryable =
+          response.status === 408 ||
+          response.status === 425 ||
+          response.status === 429 ||
+          response.status >= 500;
 
-        throw new Error(message);
+        this.logger.error(
+          `Flutterwave API error (${response.status}): ${message}`,
+        );
+
+        throw new FlutterwaveApiError(
+          message,
+          response.status,
+          retryable,
+        );
       }
 
       return data;

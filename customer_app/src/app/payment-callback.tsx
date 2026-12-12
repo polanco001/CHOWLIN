@@ -1,6 +1,12 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/services/api";
@@ -20,9 +26,9 @@ const wait = (ms: number) =>
 
 export default function PaymentCallbackScreen() {
   const params = useLocalSearchParams<{
-    status?: string;
-    tx_ref?: string;
-    transaction_id?: string;
+    status?: string | string[];
+    tx_ref?: string | string[];
+    transaction_id?: string | string[];
   }>();
 
   const txRef = Array.isArray(params.tx_ref) ? params.tx_ref[0] : params.tx_ref;
@@ -37,13 +43,18 @@ export default function PaymentCallbackScreen() {
     let active = true;
 
     const confirmPayment = async () => {
-      if (!token || !txRef) {
-        setMessage("Payment reference is missing.");
-        setFailed(true);
+      if (!token || !txRef?.trim()) {
+        if (active) {
+          setMessage(
+            "Payment reference is missing. Return to Chowlin to check your payment.",
+          );
+          setFailed(true);
+        }
         return;
       }
 
       let orderId: string | null = null;
+      let isWalletPayment = false;
 
       for (let attempt = 0; attempt < 15; attempt += 1) {
         if (!active) return;
@@ -53,6 +64,8 @@ export default function PaymentCallbackScreen() {
         }
 
         try {
+          // Only Chowlin's backend can confirm payment success.
+          // Provider redirect parameters are never trusted as proof.
           const paymentResult = await api.getPaymentStatus(token, txRef);
 
           if (!paymentResult.success || !paymentResult.data) {
@@ -65,42 +78,65 @@ export default function PaymentCallbackScreen() {
             continue;
           }
 
-          orderId = payment.orderId;
+          orderId = payment.orderId ?? null;
+          isWalletPayment = !orderId;
 
           if (payment.status === "failed") {
             if (active) {
-              setMessage(
-                "The payment was not confirmed. Please return to the payment screen and check its status.",
-              );
-              setFailed(true);
+              if (orderId) {
+                setMessage(
+                  "The payment was not confirmed. Returning you to your order payment screen...",
+                );
+
+                router.replace({
+                  pathname: "/payment/[id]",
+                  params: { id: orderId },
+                });
+              } else {
+                setMessage(
+                  "Your wallet payment was not confirmed. Returning to your Chowlin Credit wallet...",
+                );
+
+                router.replace("/wallet");
+              }
             }
             return;
           }
 
-          if (payment.status === "succeeded" && payment.orderId) {
-            const orderResult = await api.getOrderDetails(
-              token,
-              payment.orderId,
-            );
-
-            if (
-              orderResult.success &&
-              orderResult.data &&
-              PAID_STATUSES.includes(orderResult.data.status)
-            ) {
+          if (payment.status === "succeeded") {
+            if (isWalletPayment) {
               if (active) {
-                router.replace({
-                  pathname: "/order/[id]",
-                  params: { id: payment.orderId },
-                });
+                setMessage(
+                  "Your wallet top-up has been confirmed. Returning to Chowlin Credit...",
+                );
+
+                router.replace("/wallet");
               }
               return;
             }
 
-            if (active) {
-              setMessage(
-                "Payment received. Waiting for your order confirmation...",
-              );
+            if (orderId) {
+              const orderResult = await api.getOrderDetails(token, orderId);
+
+              if (
+                orderResult.success &&
+                orderResult.data &&
+                PAID_STATUSES.includes(orderResult.data.status)
+              ) {
+                if (active) {
+                  router.replace({
+                    pathname: "/order/[id]",
+                    params: { id: orderId },
+                  });
+                }
+                return;
+              }
+
+              if (active) {
+                setMessage(
+                  "Payment confirmed. Waiting for your order confirmation...",
+                );
+              }
             }
           }
         } catch {
@@ -118,8 +154,13 @@ export default function PaymentCallbackScreen() {
         return;
       }
 
+      if (isWalletPayment) {
+        router.replace("/wallet");
+        return;
+      }
+
       setMessage(
-        "We could not confirm the payment yet. Please return to Chowlin and check your payment status.",
+        "We could not confirm the payment yet. Return to Chowlin and check your payment status.",
       );
       setFailed(true);
     };
@@ -146,6 +187,15 @@ export default function PaymentCallbackScreen() {
       </Text>
 
       <Text style={styles.message}>{message}</Text>
+
+      {failed ? (
+        <Pressable
+          style={styles.returnButton}
+          onPress={() => router.replace("/wallet")}
+        >
+          <Text style={styles.returnButtonText}>Return to Wallet</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -184,5 +234,19 @@ const styles = StyleSheet.create({
     color: "#737C77",
     marginTop: 10,
     textAlign: "center",
+  },
+  returnButton: {
+    marginTop: 24,
+    minHeight: 48,
+    paddingHorizontal: 24,
+    borderRadius: 12,
+    backgroundColor: "#0C513F",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  returnButtonText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "800",
   },
 });

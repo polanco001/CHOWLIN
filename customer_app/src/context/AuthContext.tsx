@@ -1,8 +1,13 @@
 import { supabase } from "@/lib/supabase";
 import { api } from "@/services/api";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
-// 1. Define the exact User shape your UI expects
 export type User = {
   id: string;
   email: string;
@@ -13,7 +18,10 @@ export type User = {
   lastZone?: string;
 };
 
-type AuthResult = { ok: boolean; message?: string };
+type AuthResult = {
+  ok: boolean;
+  message?: string;
+};
 
 type AuthContextType = {
   user: User | null;
@@ -28,149 +36,245 @@ type AuthContextType = {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function mapUser(supaUser: any): User {
+  const metadata = supaUser?.user_metadata ?? {};
+
+  const validRoles = ["customer", "vendor", "admin", "rider"];
+
+  const metadataRole = validRoles.includes(metadata.role)
+    ? metadata.role
+    : "customer";
+
+  return {
+    id: supaUser.id,
+    email: supaUser.email ?? "",
+    name:
+      metadata.full_name ||
+      metadata.name ||
+      supaUser.email?.split("@")[0] ||
+      "User",
+    username: metadata.username ?? "",
+    role: metadataRole,
+    avatar: metadata.avatar_url ?? undefined,
+    lastZone: metadata.default_zone_id ?? undefined,
+  };
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isRestoring, setIsRestoring] = useState(true);
 
-  // Restore session on app launch
+  const mountedRef = useRef(true);
+  const currentUserIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    let mounted = true;
+    mountedRef.current = true;
 
-    async function restore() {
-      try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+    let restoreFinished = false;
 
-        if (session && mounted) {
-          setToken(session.access_token);
-          // Fetch the full profile from NestJS backend to get the exact role/status
-          try {
-            const res = await api.getMyProfile(session.access_token);
-            if (res.success && res.data?.user) {
-              setUser(res.data.user);
-            } else {
-              // If backend rejects (e.g. suspended, unverified), force logout
-              throw new Error(res.message || "Session invalid");
-            }
-          } catch (err) {
-            console.log("Session restore failed via backend:", err);
-            await supabase.auth.signOut();
-            setUser(null);
-            setToken(null);
-          }
-        }
-      } catch (err) {
-        console.error("Supabase session restore failed", err);
-      } finally {
-        if (mounted) setIsRestoring(false);
+    const finishRestoration = () => {
+      if (!restoreFinished && mountedRef.current) {
+        restoreFinished = true;
+        setIsRestoring(false);
       }
-    }
+    };
 
-    restore();
-
-    // Listen for auth changes (token refresh, logout, etc)
+    // Listen for Supabase login, logout and automatic token refresh.
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mountedRef.current) return;
+
       if (session) {
+        currentUserIdRef.current = session.user.id;
         setToken(session.access_token);
-        // We don't re-fetch profile here to avoid loops, but we update the token
+
+        // Immediately provide a fallback user if none exists.
+        if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+          setUser((current) => current ?? mapUser(session.user));
+        }
       } else {
+        currentUserIdRef.current = null;
         setUser(null);
         setToken(null);
       }
     });
 
+    async function restoreSession() {
+      try {
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
+
+        if (error) {
+          throw error;
+        }
+
+        if (!mountedRef.current) return;
+
+        if (!session) {
+          currentUserIdRef.current = null;
+          setUser(null);
+          setToken(null);
+          return;
+        }
+
+        // Restore the saved session immediately.
+        currentUserIdRef.current = session.user.id;
+        setToken(session.access_token);
+        setUser(mapUser(session.user));
+
+        // Do not make the user wait for the backend profile request.
+        finishRestoration();
+
+        // Load the authoritative backend profile in the background.
+        try {
+          const response = await api.getMyProfile(session.access_token);
+
+          if (
+            mountedRef.current &&
+            currentUserIdRef.current === session.user.id &&
+            response.success &&
+            response.data?.user
+          ) {
+            setUser(response.data.user);
+          } else if (
+            mountedRef.current &&
+            currentUserIdRef.current === session.user.id &&
+            !response.success
+          ) {
+            console.warn(
+              "Could not refresh the backend profile:",
+              response.message,
+            );
+          }
+        } catch (error) {
+          console.warn("Background profile refresh failed:", error);
+        }
+      } catch (error) {
+        console.error("Session restoration failed:", error);
+      } finally {
+        finishRestoration();
+      }
+    }
+
+    restoreSession();
+
     return () => {
-      mounted = false;
+      mountedRef.current = false;
       subscription.unsubscribe();
     };
   }, []);
 
-  // 1. Email/Password Login
   const login = async (
     email: string,
     password: string,
   ): Promise<AuthResult> => {
     try {
-      // Step A: Authenticate with Supabase
       const { data, error } = await supabase.auth.signInWithPassword({
         email,
         password,
       });
+
       if (error) throw error;
 
-      setToken(data.session.access_token);
-
-      // Step B: Fetch profile from NestJS backend (checks if verified/suspended)
-      const res = await api.getMyProfile(data.session.access_token);
-
-      if (res.success && res.data?.user) {
-        setUser(res.data.user);
-        return { ok: true };
-      } else {
-        // Backend rejected (e.g., email not verified)
-        await supabase.auth.signOut();
-        setToken(null);
-        return {
-          ok: false,
-          message: res.message || "Login failed: Account restricted.",
-        };
+      if (!data.session || !data.user) {
+        throw new Error("Login did not return a valid session.");
       }
-    } catch (err: any) {
-      return { ok: false, message: err.message || "Login failed" };
+
+      currentUserIdRef.current = data.user.id;
+      setToken(data.session.access_token);
+      setUser(mapUser(data.user));
+
+      const response = await api.getMyProfile(data.session.access_token);
+
+      if (response.success && response.data?.user) {
+        setUser(response.data.user);
+      } else {
+        // Do not destroy a valid Supabase session because the
+        // backend profile endpoint is temporarily unavailable.
+        console.warn(
+          "Login succeeded, but the backend profile could not be loaded:",
+          response.message,
+        );
+      }
+
+      return { ok: true };
+    } catch (error: any) {
+      return {
+        ok: false,
+        message: error?.message || "Login failed.",
+      };
     }
   };
 
-  // 2. Google Login
   const googleLogin = async (idToken: string): Promise<AuthResult> => {
     try {
       const { data, error } = await supabase.auth.signInWithIdToken({
         provider: "google",
         token: idToken,
       });
+
       if (error) throw error;
 
-      setToken(data.session.access_token);
-
-      const res = await api.getMyProfile(data.session.access_token);
-      if (res.success && res.data?.user) {
-        setUser(res.data.user);
-        return { ok: true };
-      } else {
-        await supabase.auth.signOut();
-        setToken(null);
-        return {
-          ok: false,
-          message: res.message || "Google sign-in failed: Account restricted.",
-        };
+      if (!data.session || !data.user) {
+        throw new Error("Google sign-in did not return a valid session.");
       }
-    } catch (err: any) {
-      return { ok: false, message: err.message || "Google sign-in failed" };
+
+      currentUserIdRef.current = data.user.id;
+      setToken(data.session.access_token);
+      setUser(mapUser(data.user));
+
+      const response = await api.getMyProfile(data.session.access_token);
+
+      if (response.success && response.data?.user) {
+        setUser(response.data.user);
+      } else {
+        console.warn(
+          "Google login succeeded, but the backend profile could not be loaded:",
+          response.message,
+        );
+      }
+
+      return { ok: true };
+    } catch (error: any) {
+      return {
+        ok: false,
+        message: error?.message || "Google sign-in failed.",
+      };
     }
   };
 
-  // 3. Register (Placeholder - Handled in SignupScreen)
   const register = async (data: any): Promise<AuthResult> => {
-    return { ok: false, message: "Please use Supabase Sign Up." };
+    try {
+      return {
+        ok: false,
+        message: "Please use Supabase Sign Up.",
+      };
+    } catch (error: any) {
+      return {
+        ok: false,
+        message: error?.message || "Registration failed.",
+      };
+    }
   };
 
-  // 4. Logout
-  const logout = async () => {
+  const logout = async (): Promise<void> => {
     try {
       await supabase.auth.signOut();
-    } catch (e) {
-      console.log("Signout error:", e);
+    } catch (error) {
+      console.error("Sign-out failed:", error);
     } finally {
+      currentUserIdRef.current = null;
       setUser(null);
       setToken(null);
     }
   };
 
   const updateUser = (updates: Partial<User>) => {
-    setUser((prev) => (prev ? { ...prev, ...updates } : null));
+    setUser((current) => (current ? { ...current, ...updates } : null));
   };
 
   return (
@@ -192,7 +296,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 }
 
 export function useAuth() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
-  return ctx;
+  const context = useContext(AuthContext);
+
+  if (!context) {
+    throw new Error("useAuth must be used inside AuthProvider");
+  }
+
+  return context;
 }
