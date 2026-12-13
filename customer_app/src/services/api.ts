@@ -1,5 +1,3 @@
-import * as Crypto from "expo-crypto";
-
 export const API_BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
 
 // ─── SHARED TYPES ────────────────────────────────────────────────
@@ -1203,10 +1201,14 @@ export const api = {
     }
   },
 
+  // The idempotency key is supplied by the caller. The caller must create
+  // it once per transfer and reuse the same key on every retry of that
+  // transfer, so the server can recognise a repeat and never send twice.
   transferMoney: async (
     token: string,
     username: string,
     amountNaira: number,
+    idempotencyKey: string,
   ): Promise<ApiResult<{ message: string }>> => {
     try {
       if (!Number.isFinite(amountNaira) || amountNaira <= 0) {
@@ -1216,8 +1218,14 @@ export const api = {
         };
       }
 
+      if (!isUuidV4(idempotencyKey)) {
+        return {
+          success: false,
+          message: "A valid transfer request ID is missing. Please try again.",
+        };
+      }
+
       const amountKobo = Math.round(amountNaira * 100);
-      const idempotencyKey = Crypto.randomUUID();
 
       const response = await fetch(`${API_BASE_URL}/wallet/transfer`, {
         method: "POST",

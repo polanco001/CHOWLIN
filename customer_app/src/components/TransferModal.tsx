@@ -2,7 +2,8 @@ import { useAuth } from "@/context/AuthContext";
 import { api } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import * as Crypto from "expo-crypto";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -24,6 +25,9 @@ interface Props {
   currentBalanceKobo: number; // <--- NEW: We need the balance
 }
 
+const normalizeUsername = (value: string) =>
+  value.replace(/^@/, "").trim().toLowerCase();
+
 export default function TransferModal({
   visible,
   onClose,
@@ -38,6 +42,25 @@ export default function TransferModal({
   const [amount, setAmount] = useState("");
   const [loading, setLoading] = useState(false);
 
+  // One key identifies one transfer. It is reused on every retry of the
+  // same transfer, so the server can never send the same money twice.
+  // It is replaced only when the recipient or amount changes, or after
+  // the transfer succeeds.
+  const idempotencyKey = useRef<string | null>(null);
+  const submitting = useRef(false);
+
+  const getKey = () => {
+    if (!idempotencyKey.current) {
+      idempotencyKey.current = Crypto.randomUUID();
+    }
+
+    return idempotencyKey.current;
+  };
+
+  const resetKey = () => {
+    idempotencyKey.current = null;
+  };
+
   const numericAmount = Number(amount);
   const balanceInNaira = currentBalanceKobo / 100;
 
@@ -45,8 +68,26 @@ export default function TransferModal({
   const hasInsufficientFunds =
     !isNaN(numericAmount) && numericAmount > balanceInNaira;
 
+  const handleUsernameChange = (text: string) => {
+    if (normalizeUsername(text) !== normalizeUsername(username)) {
+      resetKey();
+    }
+
+    setUsername(text);
+  };
+
+  const handleAmountChange = (text: string) => {
+    const cleaned = text.replace(/[^0-9]/g, ""); // Only allow numbers
+
+    if (cleaned !== amount) {
+      resetKey();
+    }
+
+    setAmount(cleaned);
+  };
+
   const handleTransfer = async () => {
-    if (!token) return;
+    if (!token || submitting.current) return;
 
     const cleanUsername = username.replace(/^@/, "").trim();
 
@@ -59,18 +100,39 @@ export default function TransferModal({
         "You cannot send more than your current balance.",
       );
 
+    const key = getKey();
+
+    submitting.current = true;
     setLoading(true);
-    const res = await api.transferMoney(token, cleanUsername, numericAmount);
+
+    const res = await api.transferMoney(
+      token,
+      cleanUsername,
+      numericAmount,
+      key,
+    );
+
+    submitting.current = false;
     setLoading(false);
 
     if (res.success) {
       Alert.alert("Success", res.message);
       setUsername("");
       setAmount("");
+      resetKey();
       onSuccess();
       onClose();
     } else {
-      Alert.alert("Transfer Failed", res.message);
+      const connectionProblem = res.message
+        .toLowerCase()
+        .startsWith("network error");
+
+      Alert.alert(
+        "Transfer Failed",
+        connectionProblem
+          ? `${res.message}\n\nWe could not confirm whether your transfer went through. Check your transaction history first. If you tap Send Credit again with the same details, the transfer will not be sent twice.`
+          : res.message,
+      );
     }
   };
 
@@ -113,7 +175,7 @@ export default function TransferModal({
                   placeholder="johndoe"
                   placeholderTextColor={theme.textLight}
                   value={username}
-                  onChangeText={setUsername}
+                  onChangeText={handleUsernameChange}
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
@@ -141,7 +203,7 @@ export default function TransferModal({
                 placeholder="e.g. 1000"
                 placeholderTextColor={theme.textLight}
                 value={amount}
-                onChangeText={(text) => setAmount(text.replace(/[^0-9]/g, ""))} // Only allow numbers
+                onChangeText={handleAmountChange}
                 keyboardType="numeric"
               />
               {hasInsufficientFunds && (
