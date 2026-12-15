@@ -1,34 +1,22 @@
-import { supabase } from "./supabase";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { createClient } from "@supabase/supabase-js";
+import { Platform } from "react-native";
+import "react-native-url-polyfill/auto";
 
-// Securely pull the backend URL from the .env file
-const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
+const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
+const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 
-if (!BACKEND_URL) {
-  throw new Error("Missing BACKEND_URL in .env file");
+if (!supabaseUrl || !supabaseAnonKey) {
+  throw new Error(
+    "Missing Supabase environment variables. Check your .env file.",
+  );
 }
 
-export async function fetchMyProfile() {
-  const {
-    data: { session },
-    error,
-  } = await supabase.auth.getSession();
-
-  if (error || !session) {
-    throw new Error("No active session");
-  }
-
-  const response = await fetch(`${BACKEND_URL}/me`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${session.access_token}`,
-      "Content-Type": "application/json",
-    },
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.message || "Failed to fetch profile");
-  }
-
-  return response.json();
-}
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    ...(Platform.OS !== "web" ? { storage: AsyncStorage } : {}),
+    autoRefreshToken: true,
+    persistSession: true,
+    detectSessionInUrl: false,
+  },
+});

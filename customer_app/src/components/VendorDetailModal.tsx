@@ -1,15 +1,15 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useMemo, useState } from "react";
 import {
-    ActivityIndicator,
-    Alert,
-    Image,
-    Modal,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -39,17 +39,34 @@ export default function VendorDetailModal({
 
   const [items, setItems] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    if (!vendorId) return;
+    if (!vendorId) {
+      setItems([]);
+      setError("");
+      return;
+    }
+
     let cancelled = false;
 
     (async () => {
       setLoading(true);
+      setError("");
+      // Clear the previous vendor's items so they can never be shown
+      // (or added to the cart) under a different vendor.
+      setItems([]);
+
       try {
         const res = await api.getVendorMenu(vendorId);
-        if (!cancelled && res.success && res.data) {
+
+        if (cancelled) return;
+
+        if (res.success) {
           setItems(res.data.items);
+        } else {
+          setError(res.message);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -59,7 +76,7 @@ export default function VendorDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [vendorId]);
+  }, [vendorId, reloadKey]);
 
   const getQty = (id: string) => cart.find((c) => c.id === id)?.quantity ?? 0;
 
@@ -116,6 +133,22 @@ export default function VendorDetailModal({
           <View style={styles.center}>
             <ActivityIndicator size="large" color={theme.primary} />
           </View>
+        ) : error ? (
+          <View style={styles.center}>
+            <Ionicons
+              name="alert-circle-outline"
+              size={44}
+              color={theme.textGray}
+            />
+            <Text style={styles.errorTitle}>Couldn't load this menu</Text>
+            <Text style={styles.errorText}>{error}</Text>
+            <Pressable
+              style={styles.retryBtn}
+              onPress={() => setReloadKey((k) => k + 1)}
+            >
+              <Text style={styles.retryText}>Try again</Text>
+            </Pressable>
+          </View>
         ) : (
           <ScrollView
             contentContainerStyle={styles.scrollBody}
@@ -140,6 +173,12 @@ export default function VendorDetailModal({
             )}
 
             <View style={styles.menuList}>
+              {items.length === 0 && (
+                <Text style={styles.emptyText}>
+                  This vendor has no menu items yet.
+                </Text>
+              )}
+
               {items.map((item) => {
                 const qty = getQty(item._id);
 
@@ -228,6 +267,37 @@ function createStyles(t: Theme) {
     headerTitle: { fontSize: 18, fontWeight: "800", color: t.textDark },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
     scrollBody: { paddingBottom: 40 },
+
+    errorTitle: {
+      fontSize: 16,
+      fontWeight: "700",
+      color: t.textDark,
+      marginTop: 12,
+    },
+    errorText: {
+      fontSize: 13,
+      color: t.textGray,
+      textAlign: "center",
+      marginTop: 6,
+      paddingHorizontal: 32,
+      lineHeight: 18,
+    },
+    retryBtn: {
+      marginTop: 18,
+      paddingHorizontal: 24,
+      height: 44,
+      borderRadius: 12,
+      backgroundColor: t.primary,
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    retryText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
+    emptyText: {
+      textAlign: "center",
+      color: t.textGray,
+      fontSize: 14,
+      paddingVertical: 32,
+    },
 
     vendorHeader: {
       height: 200,

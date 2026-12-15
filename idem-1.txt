@@ -1,0 +1,556 @@
+﻿
+  
+customer_app\src\app\checkout.tsx:36:  
+const [selectedPoint, 
+setSelectedPoint] = 
+useState<DropoffPoint | null>(null);
+  
+customer_app\src\app\checkout.tsx:37:  
+const [showDropdown, setShowDropdown] 
+= useState(false);
+  
+customer_app\src\app\checkout.tsx:38:  
+const [zonesLoading, setZonesLoading] 
+= useState(true);
+  customer_app\src\app\checkout.tsx:39:
+  
+customer_app\src\app\checkout.tsx:40:  
+const [deliveryFeeKobo, 
+setDeliveryFeeKobo] = useState<number 
+| null>(null);
+  
+customer_app\src\app\checkout.tsx:41:  
+const [serviceFeeKobo, 
+setServiceFeeKobo] = useState(0);
+  
+customer_app\src\app\checkout.tsx:42:  
+const [quoting, setQuoting] = 
+useState(false);
+  
+customer_app\src\app\checkout.tsx:43:  
+const [quoteError, setQuoteError] = 
+useState("");
+  
+customer_app\src\app\checkout.tsx:44:  
+const [loading, setLoading] = 
+useState(false);
+  customer_app\src\app\checkout.tsx:45:
+> 
+customer_app\src\app\checkout.tsx:46:  
+const [idempotencyKey] = useState(() 
+=> Crypto.randomUUID());
+  customer_app\src\app\checkout.tsx:47:
+  
+customer_app\src\app\checkout.tsx:48:  
+const formatNaira = (amount: number) 
+=> 
+`₦${amount.toLocaleString("en-NG")}`;
+  customer_app\src\app\checkout.tsx:49:
+  
+customer_app\src\app\checkout.tsx:50:  
+useEffect(() => {
+  
+customer_app\src\app\checkout.tsx:51:  
+  let cancelled = false;
+  customer_app\src\app\checkout.tsx:52:
+  
+customer_app\src\app\checkout.tsx:53:  
+  const loadDropoffPoints = async () 
+=> {
+  
+customer_app\src\app\checkout.tsx:54:  
+    try {
+  
+customer_app\src\app\checkout.tsx:55:  
+      const res = await 
+api.getDropoffPoints();
+  customer_app\src\app\checkout.tsx:56:
+  
+customer_app\src\app\checkout.tsx:189: 
+       menuItemId: item.id,
+  
+customer_app\src\app\checkout.tsx:190: 
+       quantity: item.quantity,
+  
+customer_app\src\app\checkout.tsx:191: 
+     })),
+  
+customer_app\src\app\checkout.tsx:192: 
+     dropOffPointId: selectedPoint.id,
+  
+customer_app\src\app\checkout.tsx:193: 
+     deliveryAddress: address.trim(),
+  
+customer_app\src\app\checkout.tsx:194: 
+     phone: phone.trim(),
+  
+customer_app\src\app\checkout.tsx:195: 
+     deliveryNote: note.trim() || 
+undefined,
+  
+customer_app\src\app\checkout.tsx:196: 
+   };
+  
+customer_app\src\app\checkout.tsx:197:
+  
+customer_app\src\app\checkout.tsx:198: 
+   try {
+> 
+customer_app\src\app\checkout.tsx:199: 
+     const result = await 
+api.checkout(token, payload, 
+idempotencyKey);
+  
+customer_app\src\app\checkout.tsx:200:
+  
+customer_app\src\app\checkout.tsx:201: 
+     if (result.success) {
+  
+customer_app\src\app\checkout.tsx:202: 
+       const orderId = 
+result.data.order_id;
+  
+customer_app\src\app\checkout.tsx:203:
+  
+customer_app\src\app\checkout.tsx:204: 
+       if (!orderId) {
+  
+customer_app\src\app\checkout.tsx:205: 
+         Alert.alert(
+  
+customer_app\src\app\checkout.tsx:206: 
+           "Order reference 
+unavailable",
+  
+customer_app\src\app\checkout.tsx:207: 
+           "Your order may have been 
+created. Check your orders before 
+trying again.",
+  
+customer_app\src\app\checkout.tsx:208: 
+         );
+  
+customer_app\src\app\checkout.tsx:209: 
+         return;
+  customer_app\src\app\wallet.tsx:359: 
+       setPaymentStatusMessage(
+  customer_app\src\app\wallet.tsx:360: 
+         "Your existing wallet 
+checkout has been restored.",
+  customer_app\src\app\wallet.tsx:361: 
+       );
+  customer_app\src\app\wallet.tsx:362:
+  customer_app\src\app\wallet.tsx:363: 
+       
+setCheckoutUrl(payment.checkoutUrl);
+  customer_app\src\app\wallet.tsx:364: 
+       setShowCheckout(true);
+  customer_app\src\app\wallet.tsx:365: 
+       return;
+  customer_app\src\app\wallet.tsx:366: 
+     }
+  customer_app\src\app\wallet.tsx:367:
+  customer_app\src\app\wallet.tsx:368: 
+     const amountKobo = numericAmount 
+* 100;
+> customer_app\src\app\wallet.tsx:369: 
+     const idempotencyKey = 
+Crypto.randomUUID();
+  customer_app\src\app\wallet.tsx:370:
+  customer_app\src\app\wallet.tsx:371: 
+     const result = await 
+api.initializePayment(
+  customer_app\src\app\wallet.tsx:372: 
+       token,
+  customer_app\src\app\wallet.tsx:373: 
+       selectedProvider,
+  customer_app\src\app\wallet.tsx:374: 
+       amountKobo,
+> customer_app\src\app\wallet.tsx:375: 
+       idempotencyKey,
+  customer_app\src\app\wallet.tsx:376: 
+     );
+  customer_app\src\app\wallet.tsx:377:
+  customer_app\src\app\wallet.tsx:378: 
+     if (!result.success || 
+!result.data) {
+  customer_app\src\app\wallet.tsx:379: 
+       Alert.alert(
+  customer_app\src\app\wallet.tsx:380: 
+         "Payment error",
+  customer_app\src\app\wallet.tsx:381: 
+         result.message || "Could not 
+initialize payment.",
+  customer_app\src\app\wallet.tsx:382: 
+       );
+  customer_app\src\app\wallet.tsx:383: 
+       return;
+  customer_app\src\app\wallet.tsx:384: 
+     }
+  customer_app\src\app\wallet.tsx:385:
+  
+customer_app\src\services\api.ts:711:  
+    vendorId: string;
+  
+customer_app\src\services\api.ts:712:  
+    items: {
+  
+customer_app\src\services\api.ts:713:  
+      menuItemId: string;
+  
+customer_app\src\services\api.ts:714:  
+      quantity: number;
+  
+customer_app\src\services\api.ts:715:  
+    }[];
+  
+customer_app\src\services\api.ts:716:  
+    dropOffPointId: string;
+  
+customer_app\src\services\api.ts:717:  
+    deliveryAddress: string;
+  
+customer_app\src\services\api.ts:718:  
+    phone: string;
+  
+customer_app\src\services\api.ts:719:  
+    deliveryNote?: string;
+  
+customer_app\src\services\api.ts:720:  
+  },
+> 
+customer_app\src\services\api.ts:721:  
+  idempotencyKey: string,
+  
+customer_app\src\services\api.ts:722:  
+): Promise<ApiResult<CheckoutResult>> 
+=> {
+  
+customer_app\src\services\api.ts:723:  
+  try {
+  
+customer_app\src\services\api.ts:724:  
+    const response = await fetch(`${API
+_BASE_URL}/orders/checkout`, {
+  
+customer_app\src\services\api.ts:725:  
+      method: "POST",
+  
+customer_app\src\services\api.ts:726:  
+      headers: {
+  
+customer_app\src\services\api.ts:727:  
+        Authorization: `Bearer 
+${token}`,
+  
+customer_app\src\services\api.ts:728:  
+        "Content-Type": 
+"application/json",
+> 
+customer_app\src\services\api.ts:729:  
+        "Idempotency-Key": 
+idempotencyKey,
+  
+customer_app\src\services\api.ts:730:  
+      },
+  
+customer_app\src\services\api.ts:731:  
+      body: JSON.stringify(payload),
+  
+customer_app\src\services\api.ts:732:  
+    });
+  customer_app\src\services\api.ts:733:
+  
+customer_app\src\services\api.ts:734:  
+    const result = await 
+readResponse(response);
+  customer_app\src\services\api.ts:735:
+  
+customer_app\src\services\api.ts:736:  
+    if (!response.ok) {
+  
+customer_app\src\services\api.ts:737:  
+      return {
+  
+customer_app\src\services\api.ts:738:  
+        success: false,
+  
+customer_app\src\services\api.ts:739:  
+        message: 
+getErrorMessage(result, "Checkout 
+failed."),
+  
+customer_app\src\services\api.ts:875:  
+    };
+  
+customer_app\src\services\api.ts:876:  
+  }
+  
+customer_app\src\services\api.ts:877:  
+},
+  customer_app\src\services\api.ts:878:
+  
+customer_app\src\services\api.ts:879:  
+// ─── HOSTED CHECKOUT: FLUTTERWAVE + 
+BACHS ──────────────────────
+  customer_app\src\services\api.ts:880:
+  
+customer_app\src\services\api.ts:881:  
+initializePayment: async (
+  
+customer_app\src\services\api.ts:882:  
+  token: string,
+  
+customer_app\src\services\api.ts:883:  
+  provider: PaymentProvider,
+  
+customer_app\src\services\api.ts:884:  
+  amountKobo: number,
+> 
+customer_app\src\services\api.ts:885:  
+  idempotencyKey: string,
+  
+customer_app\src\services\api.ts:886:  
+  orderId?: string,
+  
+customer_app\src\services\api.ts:887:  
+): Promise<ApiResult<PaymentInitializat
+ion>> => {
+  
+customer_app\src\services\api.ts:888:  
+  try {
+  
+customer_app\src\services\api.ts:889:  
+    if (!isPaymentProvider(provider)) {
+  
+customer_app\src\services\api.ts:890:  
+      return {
+  
+customer_app\src\services\api.ts:891:  
+        success: false,
+  
+customer_app\src\services\api.ts:892:  
+        message: "The selected payment 
+provider is invalid.",
+  
+customer_app\src\services\api.ts:893:  
+      };
+  
+customer_app\src\services\api.ts:894:  
+    }
+  customer_app\src\services\api.ts:895:
+  
+customer_app\src\services\api.ts:896:  
+    if 
+(!Number.isSafeInteger(amountKobo) || 
+amountKobo < 100) {
+  
+customer_app\src\services\api.ts:897:  
+      return {
+  
+customer_app\src\services\api.ts:898:  
+        success: false,
+  
+customer_app\src\services\api.ts:899:  
+        message: "The payment amount 
+is invalid.",
+  
+customer_app\src\services\api.ts:900:  
+      };
+  
+customer_app\src\services\api.ts:901:  
+    }
+  customer_app\src\services\api.ts:902:
+> 
+customer_app\src\services\api.ts:903:  
+    if (!isUuidV4(idempotencyKey)) {
+  
+customer_app\src\services\api.ts:904:  
+      return {
+  
+customer_app\src\services\api.ts:905:  
+        success: false,
+  
+customer_app\src\services\api.ts:906:  
+        message: "A valid payment 
+request ID is missing. Please try 
+again.",
+  
+customer_app\src\services\api.ts:907:  
+      };
+  
+customer_app\src\services\api.ts:908:  
+    }
+  customer_app\src\services\api.ts:909:
+  
+customer_app\src\services\api.ts:910:  
+    const response = await fetch(`${API
+_BASE_URL}/payments/initialize`, {
+  
+customer_app\src\services\api.ts:911:  
+      method: "POST",
+  
+customer_app\src\services\api.ts:912:  
+      headers: {
+  
+customer_app\src\services\api.ts:913:  
+        Authorization: `Bearer 
+${token}`,
+  
+customer_app\src\services\api.ts:914:  
+        "Content-Type": 
+"application/json",
+  
+customer_app\src\services\api.ts:915:  
+      },
+  
+customer_app\src\services\api.ts:916:  
+      body: JSON.stringify({
+  
+customer_app\src\services\api.ts:917:  
+        provider,
+  
+customer_app\src\services\api.ts:918:  
+        method: "hosted_checkout",
+  
+customer_app\src\services\api.ts:919:  
+        amountKobo,
+> 
+customer_app\src\services\api.ts:920:  
+        idempotencyKey,
+  
+customer_app\src\services\api.ts:921:  
+        ...(orderId ? { orderId } : 
+{}),
+  
+customer_app\src\services\api.ts:922:  
+      }),
+  
+customer_app\src\services\api.ts:923:  
+    });
+  customer_app\src\services\api.ts:924:
+  
+customer_app\src\services\api.ts:925:  
+    const result = await 
+readResponse(response);
+  customer_app\src\services\api.ts:926:
+  
+customer_app\src\services\api.ts:927:  
+    if (!response.ok) {
+  
+customer_app\src\services\api.ts:928:  
+      return {
+  
+customer_app\src\services\api.ts:929:  
+        success: false,
+  
+customer_app\src\services\api.ts:930:  
+        message: 
+getErrorMessage(result, "Payment 
+initialization failed."),
+  
+customer_app\src\services\api.ts:1210: 
+ ): Promise<ApiResult<{ message: 
+string }>> => {
+  
+customer_app\src\services\api.ts:1211: 
+   try {
+  
+customer_app\src\services\api.ts:1212: 
+     if (!Number.isFinite(amountNaira) 
+|| amountNaira <= 0) {
+  
+customer_app\src\services\api.ts:1213: 
+       return {
+  
+customer_app\src\services\api.ts:1214: 
+         success: false,
+  
+customer_app\src\services\api.ts:1215: 
+         message: "Enter a valid 
+transfer amount.",
+  
+customer_app\src\services\api.ts:1216: 
+       };
+  
+customer_app\src\services\api.ts:1217: 
+     }
+  
+customer_app\src\services\api.ts:1218:
+  
+customer_app\src\services\api.ts:1219: 
+     const amountKobo = 
+Math.round(amountNaira * 100);
+> 
+customer_app\src\services\api.ts:1220: 
+     const idempotencyKey = 
+Crypto.randomUUID();
+  
+customer_app\src\services\api.ts:1221:
+  
+customer_app\src\services\api.ts:1222: 
+     const response = await fetch(`${AP
+I_BASE_URL}/wallet/transfer`, {
+  
+customer_app\src\services\api.ts:1223: 
+       method: "POST",
+  
+customer_app\src\services\api.ts:1224: 
+       headers: {
+  
+customer_app\src\services\api.ts:1225: 
+         Authorization: `Bearer 
+${token}`,
+  
+customer_app\src\services\api.ts:1226: 
+         "Content-Type": 
+"application/json",
+  
+customer_app\src\services\api.ts:1227: 
+       },
+  
+customer_app\src\services\api.ts:1228: 
+       body: JSON.stringify({
+  
+customer_app\src\services\api.ts:1229: 
+         username: 
+username.trim().toLowerCase(),
+  
+customer_app\src\services\api.ts:1230: 
+         amountKobo,
+> 
+customer_app\src\services\api.ts:1231: 
+         idempotencyKey,
+  
+customer_app\src\services\api.ts:1232: 
+       }),
+  
+customer_app\src\services\api.ts:1233: 
+     });
+  
+customer_app\src\services\api.ts:1234:
+  
+customer_app\src\services\api.ts:1235: 
+     const result = await 
+readResponse(response);
+  
+customer_app\src\services\api.ts:1236:
+  
+customer_app\src\services\api.ts:1237: 
+     if (!response.ok) {
+  
+customer_app\src\services\api.ts:1238: 
+       return {
+  
+customer_app\src\services\api.ts:1239: 
+         success: false,
+  
+customer_app\src\services\api.ts:1240: 
+         message: 
+getErrorMessage(result, "Transfer 
+failed."),
+  
+customer_app\src\services\api.ts:1241: 
+       };
+
+
