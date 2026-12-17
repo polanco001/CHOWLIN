@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { api } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import { useMemo, useState } from "react";
@@ -17,6 +18,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 const TEAL = "#0C513F";
+const USERNAME_PATTERN = /^[a-z0-9_]{3,24}$/;
+
+function normalisePhone(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  if (digits.startsWith("234")) return `0${digits.slice(3)}`;
+  return digits;
+}
 
 interface Props {
   onSwitchToLogin: () => void;
@@ -41,38 +49,65 @@ export default function SignupScreen({
 
   const handleSignup = async () => {
     setError("");
-    if (!name.trim() || !email.trim() || !password || !username.trim()) {
-      setError("Please fill in all required fields.");
-      return;
-    }
 
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
     const cleanUsername = username.trim().toLowerCase();
-    if (cleanUsername.length < 3) {
-      setError("Username must be at least 3 characters.");
-      return;
-    }
-    if (/\s/.test(cleanUsername)) {
-      setError("Username cannot contain spaces.");
+    const rawPhone = phone.trim();
+
+    if (!cleanName || !cleanEmail || !password || !cleanUsername || !rawPhone) {
+      setError("Please fill in all fields.");
       return;
     }
 
-    const cleanPhone = phone.replace(/\D/g, "");
-    if (cleanPhone.length < 10) {
-      setError("Please enter a valid phone number (at least 10 digits).");
+    if (!USERNAME_PATTERN.test(cleanUsername)) {
+      setError(
+        "Username must be 3 to 24 characters: lowercase letters, numbers and underscores only.",
+      );
+      return;
+    }
+
+    if (!/^\S+@\S+\.\S+$/.test(cleanEmail)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+
+    if (password.length < 6) {
+      setError("Password must be at least 6 characters.");
+      return;
+    }
+
+    const cleanPhone = normalisePhone(rawPhone);
+    if (!/^0[789][01]\d{8}$/.test(cleanPhone)) {
+      setError("Enter a valid Nigerian phone number, e.g. 08012345678.");
       return;
     }
 
     setLoading(true);
 
     try {
+      const usernameCheck = await api.checkUsernameAvailability(cleanUsername);
+
+      if (!usernameCheck.success) {
+        setError(
+          usernameCheck.message || "Could not verify username availability. Please try again.",
+        );
+        return;
+      }
+
+      if (!usernameCheck.data.available) {
+        setError(usernameCheck.data.reason || "That username is already taken.");
+        return;
+      }
+
       const { data, error: signUpError } = await supabase.auth.signUp({
-        email: email.trim().toLowerCase(),
+        email: cleanEmail,
         password: password,
         options: {
           data: {
-            full_name: name.trim(),
+            full_name: cleanName,
             phone: cleanPhone,
-            username: cleanUsername, // <--- PASSING USERNAME
+            username: cleanUsername,
           },
         },
       });
@@ -80,7 +115,7 @@ export default function SignupScreen({
       if (signUpError) throw signUpError;
 
       if (data.session) onSwitchToLogin();
-      else onContinueToVerify(email.trim().toLowerCase());
+      else onContinueToVerify(cleanEmail);
     } catch (err: any) {
       setError(err.message || "Failed to create account.");
     } finally {
@@ -135,7 +170,7 @@ export default function SignupScreen({
                 placeholderTextColor={theme.textLight}
                 value={username}
                 onChangeText={(v) =>
-                  setUsername(v.toLowerCase().replace(/\s/g, ""))
+                  setUsername(v.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24))
                 }
                 autoCapitalize="none"
                 autoCorrect={false}

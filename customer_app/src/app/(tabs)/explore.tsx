@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useMemo, useState } from "react";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -33,6 +34,7 @@ export default function ExploreScreen() {
   const { theme } = useTheme();
   const { token } = useAuth();
   const { cart, addItem, updateQuantity, clearCart } = useCart();
+  const { q: qParam } = useLocalSearchParams<{ q?: string }>();
 
   const styles = createStyles(theme);
 
@@ -40,13 +42,25 @@ export default function ExploreScreen() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [dishesUnavailable, setDishesUnavailable] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
 
+  const incomingQuery = Array.isArray(qParam) ? qParam[0] : qParam;
+
   useEffect(() => {
+    if (incomingQuery) setQuery(incomingQuery);
+  }, [incomingQuery]);
+
+  useFocusEffect(
+    useCallback(() => {
     let mounted = true;
 
     const loadExploreData = async () => {
       setLoading(true);
+      setError("");
+      setDishesUnavailable(false);
 
       try {
         const [vendorsResult, menuResult] = await Promise.all([
@@ -64,18 +78,21 @@ export default function ExploreScreen() {
           );
         } else {
           setVendors([]);
+          setError(vendorsResult.message);
         }
 
         if (menuResult.success) {
           setItems(menuResult.data.items);
         } else {
           setItems([]);
+          setDishesUnavailable(true);
         }
       } catch {
         if (!mounted) return;
 
         setVendors([]);
         setItems([]);
+        setError("Could not load vendors.");
       } finally {
         if (mounted) {
           setLoading(false);
@@ -88,7 +105,8 @@ export default function ExploreScreen() {
     return () => {
       mounted = false;
     };
-  }, [token]);
+    }, [token, reloadKey]),
+  );
 
   const q = query.trim().toLowerCase();
   const hasQuery = q.length > 0;
@@ -279,6 +297,27 @@ export default function ExploreScreen() {
       return <ActivityIndicator style={styles.loader} color={theme.primary} />;
     }
 
+    if (error) {
+      return (
+        <View style={styles.emptyWrap}>
+          <Text style={styles.emptyTitle}>Couldn't load vendors</Text>
+          <Text style={styles.emptyBody}>{error}</Text>
+
+          <Pressable
+            style={({ pressed }) => [
+              styles.retryBtn,
+              pressed && styles.rowPressed,
+            ]}
+            onPress={() => setReloadKey((key) => key + 1)}
+            accessibilityRole="button"
+            accessibilityLabel="Try loading vendors again"
+          >
+            <Text style={styles.retryText}>Try again</Text>
+          </Pressable>
+        </View>
+      );
+    }
+
     if (!hasQuery) {
       if (vendorsByZone.length === 0) {
         return (
@@ -308,6 +347,11 @@ export default function ExploreScreen() {
           <Text style={styles.emptyBody}>
             Check the spelling, or try a vendor name or zone.
           </Text>
+          {dishesUnavailable ? (
+            <Text style={styles.noteText}>
+              Dish search is unavailable right now.
+            </Text>
+          ) : null}
         </View>
       );
     }
@@ -327,6 +371,12 @@ export default function ExploreScreen() {
             {filteredDishes.map(renderDish)}
           </View>
         )}
+
+        {dishesUnavailable ? (
+          <Text style={styles.noteText}>
+            Dish search is unavailable right now.
+          </Text>
+        ) : null}
       </>
     );
   };
@@ -530,6 +580,27 @@ function createStyles(t: Theme) {
       fontSize: 14,
       lineHeight: 20,
       color: t.textGray,
+    },
+    noteText: {
+      fontFamily: "Inter_400Regular",
+      fontSize: 13,
+      color: t.textGray,
+      marginTop: 12,
+    },
+    retryBtn: {
+      alignSelf: "flex-start",
+      marginTop: 16,
+      paddingHorizontal: 22,
+      height: 44,
+      borderRadius: 10,
+      backgroundColor: t.primary,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    retryText: {
+      fontFamily: "Inter_600SemiBold",
+      fontSize: 14,
+      color: "#FFFFFF",
     },
   });
 }

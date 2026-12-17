@@ -102,6 +102,7 @@ export default function PaymentScreen() {
   const [paymentReference, setPaymentReference] = useState("");
   const [showCheckout, setShowCheckout] = useState(false);
   const [activePaymentSession, setActivePaymentSession] = useState(false);
+  const [notPayable, setNotPayable] = useState(false);
 
   const idempotencyKey = useRef(Crypto.randomUUID());
   const verificationRunning = useRef(false);
@@ -145,6 +146,8 @@ export default function PaymentScreen() {
 
       if (TERMINAL_STATUSES.includes(updatedOrder.status)) {
         setActivePaymentSession(false);
+        setNotPayable(true);
+        setProvider(null);
         setShowCheckout(false);
         setCheckoutUrl("");
         setError("This order is no longer payable.");
@@ -312,6 +315,17 @@ export default function PaymentScreen() {
 
     await pollForPayment(paymentReference || undefined);
   }, [token, orderId, providerName, paymentReference, pollForPayment]);
+
+  const handleCheckoutCancel = useCallback(async () => {
+    if (!token || !orderId || navigatedToTracking.current) return;
+
+    setShowCheckout(false);
+    setConfirmationMessage(
+      "Checkout was closed before the payment was completed. You can try again, or check the payment status if you have already paid.",
+    );
+
+    await verifyPayment(false);
+  }, [token, orderId, verifyPayment]);
 
   const restorePaymentSession = useCallback(
     async (current: CurrentPaymentResponse) => {
@@ -494,7 +508,7 @@ export default function PaymentScreen() {
   };
 
   const handleProviderPayment = async () => {
-    if (!token || !orderId || paying || confirmingPayment) return;
+    if (!token || !orderId || paying || confirmingPayment || notPayable) return;
 
     if (!provider) {
       Alert.alert("Choose a provider", "Select a payment provider first.");
@@ -601,7 +615,7 @@ export default function PaymentScreen() {
   };
 
   const selectProvider = (nextProvider: PaymentProvider) => {
-    if (paying || checking || confirmingPayment || activePaymentSession) {
+    if (paying || checking || confirmingPayment || activePaymentSession || notPayable) {
       return;
     }
 
@@ -616,7 +630,7 @@ export default function PaymentScreen() {
     subtitle: string,
   ) => {
     const selected = provider === value;
-    const disabled = activePaymentSession || paying || confirmingPayment;
+    const disabled = activePaymentSession || paying || confirmingPayment || notPayable;
 
     return (
       <Pressable
@@ -666,7 +680,7 @@ export default function PaymentScreen() {
     );
   };
 
-  if (loading) {
+  if (loading && !order) {
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.center}>
@@ -849,7 +863,7 @@ export default function PaymentScreen() {
         </Text>
       </ScrollView>
 
-      {provider ? (
+      {provider && !notPayable ? (
         <View style={styles.footer}>
           <Pressable
             style={({ pressed }) => [
@@ -872,14 +886,14 @@ export default function PaymentScreen() {
       <FlutterwaveWebView
         visible={showCheckout && provider === "flutterwave"}
         checkoutUrl={checkoutUrl}
-        onClose={handleCheckoutReturn}
+        onClose={handleCheckoutCancel}
         onSuccess={handleCheckoutReturn}
       />
 
       <BachsWebView
         visible={showCheckout && provider === "bash"}
         checkoutUrl={checkoutUrl}
-        onClose={handleCheckoutReturn}
+        onClose={handleCheckoutCancel}
         onSuccess={handleCheckoutReturn}
       />
     </SafeAreaView>

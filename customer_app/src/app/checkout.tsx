@@ -18,19 +18,27 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
+import { loadSavedAddresses, type SavedAddress } from "@/lib/addresses";
 import { api, DropoffPoint } from "@/services/api";
 import { Theme, useTheme } from "@/theme/ThemeContext";
+
+function normaliseNigerianPhone(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  if (digits.startsWith("234")) return `0${digits.slice(3)}`;
+  return digits;
+}
 
 export default function CheckoutScreen() {
   const { theme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const router = useRouter();
-  const { token } = useAuth();
+  const { token, user, updateUser } = useAuth();
   const { cart, cartTotal, clearCart } = useCart();
 
   const [address, setAddress] = useState("");
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
 
   const [dropoffPoints, setDropoffPoints] = useState<DropoffPoint[]>([]);
   const [selectedPoint, setSelectedPoint] = useState<DropoffPoint | null>(null);
@@ -46,6 +54,35 @@ export default function CheckoutScreen() {
   const [idempotencyKey] = useState(() => Crypto.randomUUID());
 
   const formatNaira = (amount: number) => `₦${amount.toLocaleString("en-NG")}`;
+
+  useEffect(() => {
+    if (user?.phone) {
+      setPhone((current) => current || user.phone || "");
+    }
+  }, [user?.phone]);
+
+  useEffect(() => {
+    let active = true;
+
+    (async () => {
+      const stored = await loadSavedAddresses(user?.id);
+      if (active) setSavedAddresses(stored);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  const sortedDropoffPoints = useMemo(() => {
+    if (!user?.lastZone) return dropoffPoints;
+
+    return [...dropoffPoints].sort(
+      (a, b) =>
+        Number(b.zone_id === user.lastZone) -
+        Number(a.zone_id === user.lastZone),
+    );
+  }, [dropoffPoints, user?.lastZone]);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,13 +193,20 @@ export default function CheckoutScreen() {
       return;
     }
 
-    if (!address.trim()) {
-      Alert.alert("Delivery address", "Enter your block, room or landmark.");
+    if (address.trim().length < 5) {
+      Alert.alert(
+        "Delivery address",
+        "Enter at least 5 characters for your block, room or landmark.",
+      );
       return;
     }
 
-    if (phone.replace(/\D/g, "").length < 10) {
-      Alert.alert("Phone number", "Enter a valid phone number.");
+    const cleanPhone = normaliseNigerianPhone(phone);
+    if (!/^0[789][01]\d{8}$/.test(cleanPhone)) {
+      Alert.alert(
+        "Phone number",
+        "Enter a valid Nigerian phone number, e.g. 08012345678.",
+      );
       return;
     }
 
@@ -191,7 +235,7 @@ export default function CheckoutScreen() {
       })),
       dropOffPointId: selectedPoint.id,
       deliveryAddress: address.trim(),
-      phone: phone.trim(),
+      phone: cleanPhone,
       deliveryNote: note.trim() || undefined,
     };
 
@@ -210,6 +254,15 @@ export default function CheckoutScreen() {
         }
 
         clearCart();
+
+        if (cleanPhone !== (user?.phone ?? "")) {
+          api
+            .updateProfile({ phone: cleanPhone }, token)
+            .then((res) => {
+              if (res.success && res.data?.user) updateUser(res.data.user);
+            })
+            .catch(() => {});
+        }
 
         router.push({
           pathname: "/payment/[id]",
@@ -312,6 +365,47 @@ export default function CheckoutScreen() {
           </Pressable>
         )}
 
+        {savedAddresses.length > 0 && (
+          <>
+            <Text style={styles.label}>Saved addresses</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.savedRow}
+            >
+              {savedAddresses.map((item) => {
+                const selected = address.trim() === item.address;
+
+                return (
+                  <Pressable
+                    key={item.id}
+                    style={[
+                      styles.savedChip,
+                      selected && styles.savedChipOn,
+                    ]}
+                    onPress={() => setAddress(item.address)}
+                  >
+                    <Ionicons
+                      name="location-outline"
+                      size={14}
+                      color={selected ? "#FFFFFF" : theme.primary}
+                    />
+                    <Text
+                      style={[
+                        styles.savedChipText,
+                        selected && styles.savedChipTextOn,
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </>
+        )}
+
         <Text style={styles.label}>Block, room or landmark</Text>
         <TextInput
           style={styles.input}
@@ -319,6 +413,7 @@ export default function CheckoutScreen() {
           onChangeText={setAddress}
           placeholder="Block B, Room 12"
           placeholderTextColor={theme.textLight}
+          maxLength={300}
         />
 
         <Text style={styles.label}>Phone number</Text>
@@ -339,6 +434,7 @@ export default function CheckoutScreen() {
           onChangeText={setNote}
           placeholder="Gate code, who to ask for"
           placeholderTextColor={theme.textLight}
+          maxLength={300}
           multiline
         />
 
@@ -435,13 +531,13 @@ export default function CheckoutScreen() {
             <View style={styles.modalHandle} />
             <Text style={styles.modalTitle}>Drop-off point</Text>
 
-            {dropoffPoints.length === 0 ? (
+            {sortedDropoffPoints.length === 0 ? (
               <Text style={styles.emptyPoints}>
                 No drop-off points are available right now.
               </Text>
             ) : (
               <FlatList
-                data={dropoffPoints}
+                data={sortedDropoffPoints}
                 keyExtractor={(item) => item.id}
                 renderItem={({ item }) => {
                   const selected = selectedPoint?.id === item.id;
@@ -525,6 +621,34 @@ function createStyles(t: Theme) {
       marginTop: -10,
       marginBottom: 8,
     },
+    savedRow: {
+      flexDirection: "row",
+      gap: 8,
+      paddingBottom: 12,
+      paddingRight: 12,
+    },
+    savedChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 999,
+      backgroundColor: t.surfaceMuted,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    savedChipOn: {
+      backgroundColor: t.primary,
+      borderColor: t.primary,
+    },
+    savedChipText: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: t.textDark,
+      maxWidth: 160,
+    },
+    savedChipTextOn: { color: "#FFFFFF" },
     label: {
       fontFamily: "Inter_500Medium",
       fontSize: 13,

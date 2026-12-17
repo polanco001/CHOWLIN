@@ -14,8 +14,6 @@ async function bootstrap() {
   app.use(helmet());
 
   // 2. CORS configuration
-  // Native mobile apps and server-to-server webhooks
-  // do not depend on browser CORS.
   const allowedOrigins = (process.env.CORS_ORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim())
@@ -47,19 +45,14 @@ async function bootstrap() {
   // 4. Global exception handling
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  // 5. Listen on all network interfaces
+  // 5. Server configuration from environment
   const port = Number(process.env.PORT ?? 3000);
-  const host = '0.0.0.0';
+  const host = process.env.HOST ?? '0.0.0.0';
 
   await app.listen(port, host);
 
   Logger.log(
     `Chowlin API listening at http://${host}:${port}`,
-    'Bootstrap',
-  );
-
-  Logger.log(
-    `Local network address: http://10.213.127.131:${port}`,
     'Bootstrap',
   );
 }

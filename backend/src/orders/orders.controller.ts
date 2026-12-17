@@ -90,14 +90,11 @@ export class OrdersController {
     @Param('orderId', new ParseUUIDPipe()) orderId: string,
     @Body() dto: CancelOrderDto,
   ) {
-    const reason = dto.notes
-      ? `${dto.reason}: ${dto.notes}`
-      : dto.reason;
-
     return this.orders.cancelOrder(
       req.user.id,
       orderId,
-      reason,
+      dto.reason,
+      dto.notes?.trim() || undefined,
     );
   }
 

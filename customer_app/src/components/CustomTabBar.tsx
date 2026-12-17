@@ -17,7 +17,7 @@ export function CustomTabBar({ state }: any) {
 
   const tabs = [
     {
-      name: "index",
+      name: "home",
       label: "Home",
       activeIcon: "home",
       inactiveIcon: "home-outline",
@@ -27,12 +27,6 @@ export function CustomTabBar({ state }: any) {
       label: "Explore",
       activeIcon: "search",
       inactiveIcon: "search-outline",
-    },
-    {
-      name: "cart",
-      label: "Cart",
-      activeIcon: "bag-handle",
-      inactiveIcon: "bag-handle-outline",
     },
     {
       name: "orders",
@@ -49,9 +43,8 @@ export function CustomTabBar({ state }: any) {
   ] as const;
 
   const tabRoutes: Record<(typeof tabs)[number]["name"], Href> = {
-    index: "/(tabs)",
+    home: "/(tabs)/home",
     explore: "/(tabs)/explore",
-    cart: "/cart",
     orders: "/(tabs)/orders",
     more: "/(tabs)/more",
   };

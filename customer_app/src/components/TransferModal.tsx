@@ -22,11 +22,13 @@ interface Props {
   visible: boolean;
   onClose: () => void;
   onSuccess: () => void;
-  currentBalanceKobo: number; // <--- NEW: We need the balance
+  currentBalanceKobo: number | null;
 }
 
 const normalizeUsername = (value: string) =>
   value.replace(/^@/, "").trim().toLowerCase();
+
+const MAX_TRANSFER_NAIRA = 500_000;
 
 export default function TransferModal({
   visible,
@@ -62,11 +64,19 @@ export default function TransferModal({
   };
 
   const numericAmount = Number(amount);
-  const balanceInNaira = currentBalanceKobo / 100;
+  const balanceInNaira =
+    currentBalanceKobo === null ? null : currentBalanceKobo / 100;
 
   // Real bank logic: Is the amount valid and within the balance?
   const hasInsufficientFunds =
-    !isNaN(numericAmount) && numericAmount > balanceInNaira;
+    balanceInNaira !== null &&
+    !isNaN(numericAmount) &&
+    numericAmount > balanceInNaira;
+
+  const exceedsMax =
+    !isNaN(numericAmount) && numericAmount > MAX_TRANSFER_NAIRA;
+
+  const invalidAmount = hasInsufficientFunds || exceedsMax;
 
   const handleUsernameChange = (text: string) => {
     if (normalizeUsername(text) !== normalizeUsername(username)) {
@@ -94,6 +104,11 @@ export default function TransferModal({
     if (!cleanUsername) return Alert.alert("Error", "Enter a username.");
     if (isNaN(numericAmount) || numericAmount <= 0)
       return Alert.alert("Error", "Enter a valid amount.");
+    if (exceedsMax)
+      return Alert.alert(
+        "Amount too high",
+        "You can send at most ₦500,000 per transfer.",
+      );
     if (hasInsufficientFunds)
       return Alert.alert(
         "Insufficient Funds",
@@ -192,13 +207,16 @@ export default function TransferModal({
               >
                 <Text style={styles.label}>Amount (₦)</Text>
                 <Text style={[styles.label, { color: theme.textLight }]}>
-                  Available: ₦{balanceInNaira.toLocaleString()}
+                  Available:{" "}
+                  {balanceInNaira === null
+                    ? "—"
+                    : `₦${balanceInNaira.toLocaleString()}`}
                 </Text>
               </View>
               <TextInput
                 style={[
                   styles.inputPlain,
-                  hasInsufficientFunds && { borderColor: "#DC2626" },
+                  invalidAmount && { borderColor: "#DC2626" },
                 ]}
                 placeholder="e.g. 1000"
                 placeholderTextColor={theme.textLight}
@@ -206,9 +224,11 @@ export default function TransferModal({
                 onChangeText={handleAmountChange}
                 keyboardType="numeric"
               />
-              {hasInsufficientFunds && (
+              {invalidAmount && (
                 <Text style={styles.errorText}>
-                  Amount exceeds your available balance.
+                  {exceedsMax
+                    ? "Maximum single transfer is ₦500,000."
+                    : "Amount exceeds your available balance."}
                 </Text>
               )}
             </View>
@@ -216,10 +236,10 @@ export default function TransferModal({
             <Pressable
               style={[
                 styles.button,
-                (loading || hasInsufficientFunds) && { opacity: 0.5 },
+                (loading || invalidAmount) && { opacity: 0.5 },
               ]}
               onPress={handleTransfer}
-              disabled={loading || hasInsufficientFunds}
+              disabled={loading || invalidAmount}
             >
               {loading ? (
                 <ActivityIndicator color="#FFF" />

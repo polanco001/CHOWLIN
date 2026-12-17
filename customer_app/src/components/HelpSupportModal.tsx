@@ -21,11 +21,11 @@ const FAQS = [
   },
   {
     q: "Can I cancel my order?",
-    a: "Once a vendor accepts an order, it cannot be cancelled. Contact support if there is an issue.",
+    a: "You can cancel an order before the vendor accepts it from the order tracking screen. After the vendor accepts, contact support if there is an issue.",
   },
   {
     q: "How do refunds work?",
-    a: "Refunds are processed to your Chowlin Credit wallet instantly upon approval.",
+    a: "Eligible refunds for cancelled or expired orders are returned to your Chowlin Credit wallet.",
   },
 ];
 
@@ -42,24 +42,31 @@ export default function HelpSupportModal({
   const [screen, setScreen] = useState<"menu" | "report">("menu");
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [issue, setIssue] = useState("");
-  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = () => {
-    if (issue.trim().length < 10)
+  const handleSubmit = async () => {
+    const message = issue.trim();
+
+    if (message.length < 10) {
       return Alert.alert(
         "Error",
         "Please describe your issue in at least 10 characters.",
       );
-    setSubmitting(true);
-    setTimeout(() => {
-      setSubmitting(false);
+    }
+
+    const url = `mailto:support@chowlin.shop?subject=${encodeURIComponent(
+      "Chowlin support request",
+    )}&body=${encodeURIComponent(message)}`;
+
+    try {
+      await Linking.openURL(url);
       setIssue("");
       setScreen("menu");
+    } catch {
       Alert.alert(
-        "Success",
-        "Your support ticket has been submitted. We will respond within 24 hours.",
+        "Couldn't open your email app",
+        "Please email us at support@chowlin.shop.",
       );
-    }, 1000);
+    }
   };
 
   return (
@@ -92,17 +99,18 @@ export default function HelpSupportModal({
             <View style={styles.contactRow}>
               <Pressable
                 style={styles.contactBtn}
-                onPress={() => Linking.openURL("https://wa.me/2348000000000")}
-              >
-                <Ionicons name="logo-whatsapp" size={28} color="#25D366" />
-                <Text style={styles.contactText}>WhatsApp</Text>
-              </Pressable>
-              <Pressable
-                style={styles.contactBtn}
-                onPress={() => Linking.openURL("mailto:support@chowlin.shop")}
+                onPress={() => {
+                  void Linking.openURL("mailto:support@chowlin.shop").catch(
+                    () =>
+                      Alert.alert(
+                        "Couldn't open your email app",
+                        "Please email us at support@chowlin.shop.",
+                      ),
+                  );
+                }}
               >
                 <Ionicons name="mail" size={28} color="#3B82F6" />
-                <Text style={styles.contactText}>Email</Text>
+                <Text style={styles.contactText}>Email Support</Text>
               </Pressable>
             </View>
 
@@ -143,15 +151,13 @@ export default function HelpSupportModal({
               value={issue}
               onChangeText={setIssue}
             />
-            <Pressable
-              style={styles.saveBtn}
-              onPress={handleSubmit}
-              disabled={submitting}
-            >
-              <Text style={styles.saveBtnText}>
-                {submitting ? "Submitting..." : "Submit Ticket"}
-              </Text>
+            <Pressable style={styles.saveBtn} onPress={() => void handleSubmit()}>
+              <Text style={styles.saveBtnText}>Send via Email</Text>
             </Pressable>
+            <Text style={styles.faqA}>
+              This opens your email app with your message ready to send to
+              support@chowlin.shop.
+            </Text>
           </ScrollView>
         )}
       </SafeAreaView>

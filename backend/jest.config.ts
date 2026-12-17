@@ -15,8 +15,20 @@ const config: Config = {
   rootDir: '.',
   testRegex: '.*\\.spec\\.ts$',
   transform: {
-    '^.+\\.(t|j)s$': 'ts-jest',
+    '^.+\\.ts$': [
+      'ts-jest',
+      {
+        tsconfig: {
+          module: 'commonjs',
+          moduleResolution: 'node',
+          resolvePackageJsonExports: false,
+        },
+      },
+    ],
+    '^.+\\.js$': '<rootDir>/jest.esm-transform.js',
   },
+  // @nestjs/* packages are ESM-only; transpile them to CommonJS for Jest.
+  transformIgnorePatterns: ['/node_modules/(?!@nestjs/)'],
   moduleNameMapper: pathsToModuleNameMapper(paths, { prefix: '<rootDir>/' }),
   collectCoverageFrom: [
     'src/**/*.(t|j)s',

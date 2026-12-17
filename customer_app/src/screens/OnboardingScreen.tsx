@@ -1,4 +1,5 @@
 import { useTheme } from "@/theme/ThemeContext";
+import { Ionicons } from "@expo/vector-icons";
 import type { ElementRef } from "react";
 import { useRef, useState } from "react";
 import {
@@ -23,7 +24,7 @@ type Slide = {
   id: string;
   title: string;
   body: string;
-  image: string;
+  icon: keyof typeof Ionicons.glyphMap;
 };
 
 const SLIDES: Slide[] = [
@@ -31,29 +32,25 @@ const SLIDES: Slide[] = [
     id: "1",
     title: "Fast & Reliable Delivery",
     body: "Your favorite meals, delivered hot and fresh to your hostel doorstep.",
-    image:
-      "https://cdni.iconscout.com/illustration/premium/thumb/food-delivery-man-riding-scooter-3438539-2911433.png",
+    icon: "bicycle",
   },
   {
     id: "2",
     title: "Multiple Vendors",
     body: "Discover and order from different campus food vendors all in one app.",
-    image:
-      "https://cdni.iconscout.com/illustration/premium/thumb/online-food-ordering-3438541-2911435.png",
+    icon: "storefront",
   },
   {
     id: "3",
     title: "Compare Prices",
     body: "Browse full menus, check prices and pick exactly what fits your budget.",
-    image:
-      "https://cdni.iconscout.com/illustration/premium/thumb/food-ordering-app-3438543-2911437.png",
+    icon: "pricetags",
   },
   {
     id: "4",
     title: "Make Better Choices",
     body: "Explore new vendors and dishes every week. Never eat the same thing twice.",
-    image:
-      "https://cdni.iconscout.com/illustration/premium/thumb/food-delivery-3438545-2911439.png",
+    icon: "restaurant",
   },
 ];
 
@@ -106,11 +103,9 @@ export default function OnboardingScreen({ onDone }: { onDone: () => void }) {
         {SLIDES.map((slide) => (
           <View key={slide.id} style={[styles.slide, { width: SCREEN_W }]}>
             <View style={styles.imageContainer}>
-              <Image
-                source={{ uri: slide.image }}
-                style={styles.image}
-                resizeMode="contain"
-              />
+              <View style={styles.illustration}>
+                <Ionicons name={slide.icon} size={104} color={CHOWLIN_GREEN} />
+              </View>
             </View>
 
             <View style={styles.content}>
@@ -186,9 +181,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 10,
   },
-  image: {
-    width: "90%",
-    height: "90%",
+  illustration: {
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: CHOWLIN_GREEN + "14",
+    alignItems: "center",
+    justifyContent: "center",
   },
   content: {
     width: "100%",

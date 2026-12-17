@@ -11,8 +11,6 @@ import { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Image,
-  ImageSourcePropType,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -32,14 +30,6 @@ const PROVIDER_LABELS: Record<PaymentProvider, string> = {
   bash: "Bachs",
 };
 
-// Add the official logo files to assets/images, then replace each `null`:
-// flutterwave: require("@/assets/images/flutterwave.png")
-// bash: require("@/assets/images/bachs.png")
-const PROVIDER_LOGOS: Record<PaymentProvider, ImageSourcePropType | null> = {
-  flutterwave: null,
-  bash: null,
-};
-
 const PAYMENT_POLL_INTERVAL_MS = 2000;
 const PAYMENT_POLL_ATTEMPTS = 30;
 
@@ -53,7 +43,10 @@ export default function WalletScreen() {
   const { token } = useAuth();
   const styles = createStyles(theme);
 
-  const [balanceKobo, setBalanceKobo] = useState(0);
+  // null means the balance has not been loaded yet (or could not be loaded).
+  // It is never shown as ₦0.00, so a failed load cannot look like an empty wallet.
+  const [balanceKobo, setBalanceKobo] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [showBalance, setShowBalance] = useState(true);
@@ -91,22 +84,35 @@ export default function WalletScreen() {
         api.getWalletTransactions(token),
       ]);
 
-      if (walletRes.success && walletRes.data) {
+      let failure = "";
+
+      if (
+        walletRes.success &&
+        typeof walletRes.data?.balance_kobo === "number"
+      ) {
         setBalanceKobo(walletRes.data.balance_kobo);
+      } else {
+        failure = walletRes.success
+          ? "The server returned an invalid wallet."
+          : walletRes.message;
       }
 
       if (txRes.success && txRes.data) {
         setTransactions(txRes.data);
+      } else if (!failure && !txRes.success) {
+        failure = txRes.message;
       }
+
+      setLoadError(failure);
     } catch {
-      Alert.alert("Wallet error", "Unable to refresh your wallet information.");
+      setLoadError("Unable to refresh your wallet information.");
     } finally {
       setLoading(false);
     }
   }, [token]);
 
   const pollPaymentStatus = useCallback(
-    async (reference: string) => {
+    async (reference: string, maxAttempts = PAYMENT_POLL_ATTEMPTS) => {
       if (!token || !reference.trim()) return;
 
       if (pollingReferenceRef.current === reference) return;
@@ -116,7 +122,7 @@ export default function WalletScreen() {
       setPaymentStatusMessage("Checking payment confirmation with Chowlin...");
 
       try {
-        for (let attempt = 0; attempt < PAYMENT_POLL_ATTEMPTS; attempt += 1) {
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
           if (attempt > 0) {
             await wait(PAYMENT_POLL_INTERVAL_MS);
           }
@@ -185,7 +191,9 @@ export default function WalletScreen() {
         }
 
         setPaymentStatusMessage(
-          "Payment confirmation is taking longer than expected. Your payment reference has been retained. Check again shortly.",
+          maxAttempts <= 1
+            ? "Payment has not been confirmed yet. If you already paid, tap Check status again shortly."
+            : "Payment confirmation is taking longer than expected. Your payment reference has been retained. Check again shortly.",
         );
       } catch {
         setPaymentStatusMessage(
@@ -424,7 +432,7 @@ export default function WalletScreen() {
     setCheckoutUrl("");
 
     if (activePaymentReference) {
-      void pollPaymentStatus(activePaymentReference);
+      void pollPaymentStatus(activePaymentReference, 1);
     }
 
     void loadData();
@@ -457,7 +465,7 @@ export default function WalletScreen() {
 
   const [filter, setFilter] = useState<"All" | "Money in" | "Spent">("All");
 
-  const [naira, kobo] = (balanceKobo / 100).toFixed(2).split(".");
+  const [naira, kobo] = ((balanceKobo ?? 0) / 100).toFixed(2).split(".");
   const amount = Number(topUpAmount);
   const canPay = amount >= 100 && !toppingUp;
   const money = (k: number) => `₦${Math.abs(k / 100).toLocaleString()}`;
@@ -526,8 +534,10 @@ export default function WalletScreen() {
           </View>
 
           <Text style={styles.heroLabel}>Your balance</Text>
-          {loading ? (
+          {loading && balanceKobo === null ? (
             <ActivityIndicator color="#FFF" style={styles.loader} />
+          ) : balanceKobo === null ? (
+            <Text style={styles.unavailable}>Unavailable</Text>
           ) : (
             <Text style={styles.balance} numberOfLines={1} adjustsFontSizeToFit>
               <Text style={styles.minor}>₦</Text>
@@ -544,6 +554,20 @@ export default function WalletScreen() {
         </SafeAreaView>
 
         <View style={styles.sheet}>
+          {loadError ? (
+            <View style={styles.errorBox}>
+              <Text style={styles.strong}>Couldn't load your wallet</Text>
+              <Text style={styles.muted}>{loadError}</Text>
+              <Pressable
+                style={styles.textBtn}
+                onPress={() => void loadData()}
+                disabled={loading}
+              >
+                <Text style={styles.link}>Try again</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           {activePaymentReference ? (
             <View style={styles.pending}>
               <Text style={styles.heading}>Payment pending</Text>
@@ -608,7 +632,11 @@ export default function WalletScreen() {
                 size={40}
                 color={theme.textLight}
               />
-              <Text style={styles.muted}>Nothing to show here yet.</Text>
+              <Text style={styles.muted}>
+                {loadError
+                  ? "Transactions could not be loaded."
+                  : "Nothing to show here yet."}
+              </Text>
             </View>
           ) : (
             visible.map((tx) => {
@@ -634,8 +662,9 @@ export default function WalletScreen() {
                       credit && { color: theme.primary },
                     ]}
                   >
-                    {credit ? "+" : "−"}
-                    {money(tx.amount_kobo)}
+                    {showBalance
+                      ? `${credit ? "+" : "−"}${money(tx.amount_kobo)}`
+                      : "••••"}
                   </Text>
                 </View>
               );
@@ -746,19 +775,11 @@ export default function WalletScreen() {
                     accessibilityState={{ selected: on }}
                   >
                     <View style={styles.logoBox}>
-                      {PROVIDER_LOGOS[p] ? (
-                        <Image
-                          source={PROVIDER_LOGOS[p]}
-                          style={styles.logo}
-                          resizeMode="contain"
-                        />
-                      ) : (
-                        <Ionicons
-                          name="card-outline"
-                          size={20}
-                          color={theme.primary}
-                        />
-                      )}
+                      <Ionicons
+                        name="card-outline"
+                        size={20}
+                        color={theme.primary}
+                      />
                     </View>
                     <Text style={[styles.strong, styles.flex]}>
                       {PROVIDER_LABELS[p]}
@@ -844,6 +865,13 @@ function createStyles(t: Theme) {
       color: "#FFF",
       textAlign: "center",
     },
+    unavailable: {
+      fontFamily: bold,
+      fontSize: 30,
+      lineHeight: 56,
+      color: "#FFF",
+      textAlign: "center",
+    },
     minor: { fontSize: 22, letterSpacing: 0 },
     actions: {
       flexDirection: "row",
@@ -924,6 +952,14 @@ function createStyles(t: Theme) {
     txIconIn: { backgroundColor: t.primary },
     txAmount: { fontFamily: bold, fontSize: 16, color: t.textDark },
 
+    errorBox: {
+      ...card,
+      borderWidth: 1,
+      borderColor: "#DC262655",
+      padding: 16,
+      gap: 6,
+      marginBottom: 20,
+    },
     pending: {
       ...card,
       borderWidth: 2,
@@ -986,7 +1022,6 @@ function createStyles(t: Theme) {
       borderRadius: 10,
       backgroundColor: "#FFF",
     },
-    logo: { width: 30, height: 30 },
     provider: {
       ...row,
       height: 64,

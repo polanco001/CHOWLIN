@@ -1,5 +1,80 @@
 export const API_BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "";
 
+// ─── REQUEST TIMEOUT AND DEV LOGGER ─────────────────────────────
+// Every request to Chowlin's own backend gets a time limit. Without one, a
+// request that a network silently blocks hangs forever and leaves the
+// screen blank. When the limit passes, the request fails, and the screen
+// shows a "Network error" message with a retry option instead.
+//
+// The limit is generous because a free Render server can take up to a
+// minute to wake up. Supabase and payment pages are never touched.
+//
+// In development only, each request's result and timing is also printed
+// in the Metro terminal. Headers and tokens are never printed.
+const REQUEST_TIMEOUT_MS = 45_000;
+
+if (__DEV__) {
+  console.log(
+    `[api] backend address: ${process.env.EXPO_PUBLIC_BACKEND_URL || "(not set)"}`,
+  );
+}
+
+const fetchState = globalThis as typeof globalThis & {
+  __chowlinFetchPatched?: boolean;
+};
+
+if (!fetchState.__chowlinFetchPatched) {
+  fetchState.__chowlinFetchPatched = true;
+
+  const nativeFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input: any, init?: any) => {
+    const url =
+      typeof input === "string" ? input : (input?.url ?? String(input));
+    const method = init?.method ?? "GET";
+    const isBackendRequest = !!API_BASE_URL && url.startsWith(API_BASE_URL);
+    const started = Date.now();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let requestInit = init;
+
+    if (
+      isBackendRequest &&
+      !init?.signal &&
+      typeof AbortController !== "undefined"
+    ) {
+      const controller = new AbortController();
+
+      timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      requestInit = { ...(init ?? {}), signal: controller.signal };
+    }
+
+    try {
+      const response = await nativeFetch(input, requestInit);
+
+      if (__DEV__) {
+        console.log(
+          `[api] ${method} ${url} -> ${response.status} (${Date.now() - started}ms)`,
+        );
+      }
+
+      return response;
+    } catch (error) {
+      if (__DEV__) {
+        console.warn(
+          `[api] ${method} ${url} FAILED after ${Date.now() - started}ms: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+}
+
 // ─── SHARED TYPES ────────────────────────────────────────────────
 
 export type ApiSuccess<T> = {
@@ -25,6 +100,7 @@ export type UserProfile = {
   role: UserRole;
   avatar?: string;
   lastZone?: string;
+  phone?: string | null;
 };
 
 export type Ad = {
@@ -134,6 +210,11 @@ export type CheckoutResult = {
   [key: string]: unknown;
 };
 
+export type CancellationReason = {
+  id: string;
+  label: string;
+};
+
 // ─── PAYMENT TYPES ──────────────────────────────────────────────
 
 export type PaymentProvider = "flutterwave" | "bash";
@@ -200,19 +281,6 @@ export type WalletTransaction = {
   created_at: string;
 };
 
-export type RegisterPayload = {
-  full_name: string;
-  email: string;
-  password: string;
-  phone?: string;
-  username?: string;
-};
-
-export type LoginPayload = {
-  email: string;
-  password: string;
-};
-
 // ─── RESPONSE HELPERS ───────────────────────────────────────────
 
 async function readResponse(response: Response): Promise<any> {
@@ -258,6 +326,7 @@ function profileToUser(profile: any): UserProfile {
     role: (profile.role ?? "customer") as UserRole,
     avatar: profile.avatar_url ?? undefined,
     lastZone: profile.default_zone_id ?? undefined,
+    phone: profile.phone ?? undefined,
   };
 }
 
@@ -415,74 +484,6 @@ export const api = {
       return {
         success: false,
         message: "Network error while updating profile.",
-      };
-    }
-  },
-
-  register: async (
-    payload: RegisterPayload,
-  ): Promise<ApiResult<{ user?: UserProfile; [key: string]: unknown }>> => {
-    try {
-      const response = await fetch(`${API_BASE_URL}/auth/register`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const result = await readResponse(response);
-
-      if (!response.ok) {
-        return {
-          success: false,
-          message: getErrorMessage(result, "Registration failed."),
-        };
-      }
-
-      return {
-        success: true,
-        data: unwrapData(result),
-        message: result?.message,
-      };
-    } catch {
-      return {
-        success: false,
-        message: "Network error during registration.",
-      };
-    }
-  },
-
-  login: async (
-    payload: LoginPayload,
-  ): Promise<ApiResult<{ user?: UserProfile; [key: string]: unknown }>> => {
-    try {
-      const response = await fetch(`${API_BASE_URL}/auth/login`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const result = await readResponse(response);
-
-      if (!response.ok) {
-        return {
-          success: false,
-          message: getErrorMessage(result, "Login failed."),
-        };
-      }
-
-      return {
-        success: true,
-        data: unwrapData(result),
-        message: result?.message,
-      };
-    } catch {
-      return {
-        success: false,
-        message: "Network error during login.",
       };
     }
   },
@@ -1262,6 +1263,137 @@ export const api = {
       return {
         success: false,
         message: "Network error while transferring money.",
+      };
+    }
+  },
+
+  // ─── ACCOUNT & ORDER ACTIONS ──────────────────────────────────
+
+  checkUsernameAvailability: async (
+    username: string,
+  ): Promise<
+    ApiResult<{ username: string; available: boolean; reason?: string }>
+  > => {
+    try {
+      const params = new URLSearchParams({ username });
+
+      const response = await fetch(
+        `${API_BASE_URL}/auth/username-available?${params.toString()}`,
+      );
+
+      const result = await readResponse(response);
+
+      if (!response.ok) {
+        return {
+          success: false,
+          message: getErrorMessage(
+            result,
+            "Could not check username availability.",
+          ),
+        };
+      }
+
+      const data = result?.data;
+
+      if (!data || typeof data.available !== "boolean") {
+        return {
+          success: false,
+          message: "The server returned an invalid username response.",
+        };
+      }
+
+      return {
+        success: true,
+        data: {
+          username: typeof data.username === "string" ? data.username : username,
+          available: data.available,
+          reason: typeof data.reason === "string" ? data.reason : undefined,
+        },
+      };
+    } catch {
+      return {
+        success: false,
+        message: "Network error while checking username.",
+      };
+    }
+  },
+
+  getCancellationReasons: async (): Promise<
+    ApiResult<{ reasons: CancellationReason[] }>
+  > => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/app/cancellation-reasons`);
+
+      const result = await readResponse(response);
+
+      if (!response.ok) {
+        return {
+          success: false,
+          message: getErrorMessage(
+            result,
+            "Could not load cancellation reasons.",
+          ),
+        };
+      }
+
+      return {
+        success: true,
+        data: {
+          reasons: result?.data?.reasons ?? [],
+        },
+      };
+    } catch {
+      return {
+        success: false,
+        message: "Network error while loading cancellation reasons.",
+      };
+    }
+  },
+
+  cancelOrder: async (
+    token: string,
+    orderId: string,
+    payload: { reason: string; notes?: string },
+  ): Promise<ApiResult<{ message: string }>> => {
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/cancel`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            reason: payload.reason,
+            ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+          }),
+        },
+      );
+
+      const result = await readResponse(response);
+
+      if (!response.ok) {
+        return {
+          success: false,
+          message: getErrorMessage(result, "Could not cancel this order."),
+        };
+      }
+
+      const message =
+        typeof result?.message === "string"
+          ? result.message
+          : "Your order has been cancelled.";
+
+      return {
+        success: true,
+        message,
+        data: { message },
+      };
+    } catch {
+      return {
+        success: false,
+        message: "Network error while cancelling your order.",
       };
     }
   },

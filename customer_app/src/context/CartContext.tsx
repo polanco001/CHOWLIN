@@ -1,4 +1,8 @@
-import React, { createContext, useContext, useState } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+
+const CART_STORAGE_KEY = "@chowlin_cart_v1";
+const MAX_ITEM_QUANTITY = 20;
 
 export type CartItem = {
   id: string;
@@ -26,6 +30,62 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
+  const hydrated = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(CART_STORAGE_KEY);
+
+        if (raw && active) {
+          const parsed = JSON.parse(raw);
+
+          if (Array.isArray(parsed)) {
+            const valid = parsed.filter(
+              (item): item is CartItem =>
+                !!item &&
+                typeof item.id === "string" &&
+                typeof item.name === "string" &&
+                typeof item.vendorId === "string" &&
+                typeof item.vendor === "string" &&
+                typeof item.image === "string" &&
+                typeof item.price === "number" &&
+                Number.isFinite(item.price) &&
+                item.price >= 0 &&
+                typeof item.quantity === "number" &&
+                Number.isInteger(item.quantity) &&
+                item.quantity > 0,
+            );
+
+            setCart(
+              valid.map((item) => ({
+                ...item,
+                quantity: Math.min(item.quantity, MAX_ITEM_QUANTITY),
+              })),
+            );
+          }
+        }
+      } catch {
+        // Ignore unreadable stored carts.
+      }
+
+      hydrated.current = true;
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated.current) return;
+
+    AsyncStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart)).catch(
+      () => {},
+    );
+  }, [cart]);
 
   const addItem = (
     item: Omit<CartItem, "quantity">,
@@ -40,7 +100,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       const existing = prev.find((i) => i.id === item.id);
       if (existing) {
         return prev.map((i) =>
-          i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i,
+          i.id === item.id
+            ? {
+                ...i,
+                quantity: Math.min(MAX_ITEM_QUANTITY, i.quantity + 1),
+              }
+            : i,
         );
       }
       return [...prev, { ...item, quantity: 1 }];
@@ -54,7 +119,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return prev
         .map((item) => {
           if (item.id === id) {
-            return { ...item, quantity: item.quantity + delta };
+            return {
+              ...item,
+              quantity: Math.min(
+                MAX_ITEM_QUANTITY,
+                item.quantity + delta,
+              ),
+            };
           }
           return item;
         })

@@ -1,13 +1,16 @@
 import * as Google from "expo-auth-session/providers/google";
 
+const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+const androidClientId =
+  process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || webClientId;
+const iosClientId =
+  process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || webClientId;
+
 export function useGoogleAuthRequest() {
   const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    clientId:
-      "273650108443-8sio1jkphvuluc8h9cct81kporbsqol3.apps.googleusercontent.com",
-    androidClientId:
-      "273650108443-8sio1jkphvuluc8h9cct81kporbsqol3.apps.googleusercontent.com",
-    iosClientId:
-      "273650108443-8sio1jkphvuluc8h9cct81kporbsqol3.apps.googleusercontent.com",
+    clientId: webClientId,
+    androidClientId,
+    iosClientId,
   });
 
   return {

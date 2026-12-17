@@ -1,4 +1,5 @@
 import { useAuth } from "@/context/AuthContext";
+import { supabase } from "@/lib/supabase";
 import { useGoogleAuthRequest } from "@/services/googleAuth";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
@@ -8,6 +9,7 @@ import {
     ActivityIndicator,
     Image,
     KeyboardAvoidingView,
+    Modal,
     Platform,
     Pressable,
     ScrollView,
@@ -22,13 +24,9 @@ const TEAL = "#0C513F";
 
 interface Props {
   onSwitchToSignup: () => void;
-  onForgotPassword: () => void;
 }
 
-export default function LoginScreen({
-  onSwitchToSignup,
-  onForgotPassword,
-}: Props) {
+export default function LoginScreen({ onSwitchToSignup }: Props) {
   const { theme } = useTheme();
   const { login, googleLogin, user } = useAuth();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -41,10 +39,55 @@ export default function LoginScreen({
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [error, setError] = useState("");
 
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetSending, setResetSending] = useState(false);
+  const [resetError, setResetError] = useState("");
+  const [resetSent, setResetSent] = useState(false);
+
+  const openForgotPassword = () => {
+    setResetEmail(email.trim());
+    setResetError("");
+    setResetSent(false);
+    setResetOpen(true);
+  };
+
+  const handleSendReset = async () => {
+    const clean = resetEmail.trim().toLowerCase();
+
+    if (!/^\S+@\S+\.\S+$/.test(clean)) {
+      setResetError("Enter a valid email address.");
+      return;
+    }
+
+    if (resetSending) return;
+
+    setResetSending(true);
+    setResetError("");
+
+    try {
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
+        clean,
+      );
+
+      if (resetErr) throw resetErr;
+
+      setResetSent(true);
+    } catch (err) {
+      setResetError(
+        err instanceof Error
+          ? err.message
+          : "Could not send the reset link. Please try again.",
+      );
+    } finally {
+      setResetSending(false);
+    }
+  };
+
   // Redirect to Tabs if logged in
   useEffect(() => {
     if (user) {
-      router.replace("/(tabs)");
+      router.replace("/(tabs)/home");
     }
   }, [user]);
 
@@ -175,7 +218,7 @@ export default function LoginScreen({
           <Pressable
             style={styles.forgotRow}
             hitSlop={6}
-            onPress={onForgotPassword}
+            onPress={openForgotPassword}
           >
             <Text style={styles.forgotLink}>Forgot password?</Text>
           </Pressable>
@@ -236,6 +279,85 @@ export default function LoginScreen({
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={resetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setResetOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Reset password</Text>
+
+            {resetSent ? (
+              <>
+                <Text style={styles.modalBody}>
+                  If an account exists for {resetEmail.trim().toLowerCase()}, a
+                  password reset link has been sent. Check your inbox and spam
+                  folder.
+                </Text>
+                <Pressable
+                  style={styles.modalButton}
+                  onPress={() => setResetOpen(false)}
+                >
+                  <Text style={styles.modalButtonText}>Done</Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Text style={styles.modalBody}>
+                  Enter your email and we'll send you a link to reset your
+                  password.
+                </Text>
+
+                <TextInput
+                  style={styles.input}
+                  value={resetEmail}
+                  onChangeText={(value) => {
+                    setResetEmail(value);
+                    setResetError("");
+                  }}
+                  placeholder="you@example.com"
+                  placeholderTextColor={theme.textLight}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+
+                {resetError ? (
+                  <View style={styles.errorBox}>
+                    <Ionicons name="alert-circle" size={16} color="#DC2626" />
+                    <Text style={styles.errorText}>{resetError}</Text>
+                  </View>
+                ) : null}
+
+                <Pressable
+                  style={[
+                    styles.modalButton,
+                    resetSending && styles.buttonDisabled,
+                  ]}
+                  onPress={() => void handleSendReset()}
+                  disabled={resetSending}
+                >
+                  {resetSending ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalButtonText}>Send reset link</Text>
+                  )}
+                </Pressable>
+
+                <Pressable
+                  style={styles.modalCancel}
+                  onPress={() => setResetOpen(false)}
+                >
+                  <Text style={styles.modalCancelText}>Cancel</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -350,5 +472,32 @@ function createStyles(t: Theme) {
     },
     switchText: { fontSize: 13, color: t.textGray },
     switchLink: { fontSize: 13, color: TEAL, fontWeight: "700" },
+
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: "rgba(0,0,0,0.4)",
+      justifyContent: "center",
+      padding: 24,
+    },
+    modalCard: {
+      backgroundColor: t.background,
+      borderRadius: 18,
+      padding: 22,
+      gap: 12,
+    },
+    modalTitle: { fontSize: 20, fontWeight: "800", color: t.textDark },
+    modalBody: { fontSize: 14, color: t.textGray, lineHeight: 21 },
+    modalButton: {
+      backgroundColor: TEAL,
+      borderRadius: 12,
+      paddingVertical: 14,
+      alignItems: "center",
+      justifyContent: "center",
+      marginTop: 4,
+      minHeight: 48,
+    },
+    modalButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+    modalCancel: { alignItems: "center", paddingVertical: 8 },
+    modalCancelText: { color: t.textGray, fontSize: 14, fontWeight: "600" },
   });
 }

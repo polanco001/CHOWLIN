@@ -1,6 +1,12 @@
+import { useAuth } from "@/context/AuthContext";
+import {
+  loadSavedAddresses,
+  saveSavedAddresses,
+  type SavedAddress,
+} from "@/lib/addresses";
 import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Modal,
@@ -13,7 +19,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-type Address = { id: string; label: string; address: string; zone: string };
+type Address = SavedAddress;
 
 export default function AddressManagerModal({
   visible,
@@ -23,6 +29,7 @@ export default function AddressManagerModal({
   onClose: () => void;
 }) {
   const { theme } = useTheme();
+  const { user } = useAuth();
   const styles = createStyles(theme);
 
   const [addresses, setAddresses] = useState<Address[]>([]);
@@ -32,24 +39,64 @@ export default function AddressManagerModal({
   const [address, setAddress] = useState("");
   const [zone, setZone] = useState("Eziobodo");
 
-  const handleSave = () => {
-    if (!address.trim())
-      return Alert.alert("Error", "Please enter an address.");
+  useEffect(() => {
+    if (!visible) return;
 
-    const newAddress = {
-      id: Date.now().toString(),
-      label,
-      address: address.trim(),
-      zone,
+    let active = true;
+
+    (async () => {
+      const stored = await loadSavedAddresses(user?.id);
+      if (active) {
+        setAddresses(stored);
+        setShowForm(false);
+      }
+    })();
+
+    return () => {
+      active = false;
     };
-    setAddresses([...addresses, newAddress]);
-    setShowForm(false);
-    setAddress("");
-    Alert.alert("Success", "Address saved.");
+  }, [visible, user?.id]);
+
+  const persist = async (next: Address[]) => {
+    setAddresses(next);
+
+    try {
+      await saveSavedAddresses(user?.id, next);
+    } catch {
+      Alert.alert(
+        "Not saved",
+        "Your address was changed but could not be saved on this device.",
+      );
+    }
   };
 
-  const handleDelete = (id: string) => {
-    setAddresses(addresses.filter((a) => a.id !== id));
+  const handleSave = async () => {
+    const cleanAddress = address.trim();
+    const cleanZone = zone.trim();
+
+    if (!cleanAddress) {
+      return Alert.alert("Error", "Please enter an address.");
+    }
+
+    if (!cleanZone) {
+      return Alert.alert("Error", "Please enter your delivery zone.");
+    }
+
+    const newAddress: Address = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label,
+      address: cleanAddress,
+      zone: cleanZone,
+    };
+
+    await persist([...addresses, newAddress]);
+    setShowForm(false);
+    setAddress("");
+    Alert.alert("Saved", "Address saved.");
+  };
+
+  const handleDelete = async (id: string) => {
+    await persist(addresses.filter((item) => item.id !== id));
   };
 
   return (
@@ -112,7 +159,7 @@ export default function AddressManagerModal({
               onChangeText={setZone}
             />
 
-            <Pressable style={styles.saveBtn} onPress={handleSave}>
+            <Pressable style={styles.saveBtn} onPress={() => void handleSave()}>
               <Text style={styles.saveBtnText}>Save Address</Text>
             </Pressable>
           </ScrollView>
@@ -142,7 +189,10 @@ export default function AddressManagerModal({
                       {item.address}, {item.zone}
                     </Text>
                   </View>
-                  <Pressable onPress={() => handleDelete(item.id)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => void handleDelete(item.id)}
+                    hitSlop={8}
+                  >
                     <Ionicons name="trash-outline" size={20} color="#DC2626" />
                   </Pressable>
                 </View>

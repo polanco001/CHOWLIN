@@ -36,7 +36,7 @@ function RootLayoutNav() {
       router.replace("/");
     } else if (user && isAuthRoute) {
       // 2. If the user IS logged in, and on the login screen, push them to the tabs
-      router.replace("/(tabs)");
+      router.replace("/(tabs)/home");
     }
   }, [user, pathname, isRestoring]);
 

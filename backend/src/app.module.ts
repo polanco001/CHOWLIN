@@ -25,12 +25,9 @@ import { AuthGuard } from './auth/auth.guard';
     ConfigModule.forRoot({
       isGlobal: true,
       validate: (config: Record<string, unknown>) => {
-        for (const key of [
-          'SUPABASE_URL',
-          'SUPABASE_SECRET_KEY',
-          'FLW_SECRET_KEY',
-          'FLW_WEBHOOK_HASH',
-        ]) {
+        // Flutterwave keys are optional: the provider warns at startup and
+        // fails only when actually used, so Bachs-only deployments can boot.
+        for (const key of ['SUPABASE_URL', 'SUPABASE_SECRET_KEY']) {
           if (!config[key]) {
             throw new Error(`Missing required environment variable: ${key}`);
           }

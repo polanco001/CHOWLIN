@@ -43,10 +43,7 @@ export default function AuthFlow() {
       {stage === "onboarding" && <OnboardingScreen onDone={finishOnboarding} />}
 
       {stage === "login" && (
-        <LoginScreen
-          onSwitchToSignup={() => setStage("signup")}
-          onForgotPassword={() => {}}
-        />
+        <LoginScreen onSwitchToSignup={() => setStage("signup")} />
       )}
 
       {stage === "signup" && (

@@ -16,6 +16,7 @@ export type User = {
   role: "customer" | "vendor" | "admin" | "rider";
   avatar?: string;
   lastZone?: string;
+  phone?: string | null;
 };
 
 type AuthResult = {
@@ -28,7 +29,6 @@ type AuthContextType = {
   token: string | null;
   isRestoring: boolean;
   login: (email: string, password: string) => Promise<AuthResult>;
-  register: (data: any) => Promise<AuthResult>;
   googleLogin: (idToken: string) => Promise<AuthResult>;
   logout: () => Promise<void>;
   updateUser: (updates: Partial<User>) => void;
@@ -39,12 +39,6 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 function mapUser(supaUser: any): User {
   const metadata = supaUser?.user_metadata ?? {};
 
-  const validRoles = ["customer", "vendor", "admin", "rider"];
-
-  const metadataRole = validRoles.includes(metadata.role)
-    ? metadata.role
-    : "customer";
-
   return {
     id: supaUser.id,
     email: supaUser.email ?? "",
@@ -54,9 +48,10 @@ function mapUser(supaUser: any): User {
       supaUser.email?.split("@")[0] ||
       "User",
     username: metadata.username ?? "",
-    role: metadataRole,
+    role: "customer",
     avatar: metadata.avatar_url ?? undefined,
     lastZone: metadata.default_zone_id ?? undefined,
+    phone: metadata.phone ?? undefined,
   };
 }
 
@@ -247,20 +242,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const register = async (data: any): Promise<AuthResult> => {
-    try {
-      return {
-        ok: false,
-        message: "Please use Supabase Sign Up.",
-      };
-    } catch (error: any) {
-      return {
-        ok: false,
-        message: error?.message || "Registration failed.",
-      };
-    }
-  };
-
   const logout = async (): Promise<void> => {
     try {
       await supabase.auth.signOut();
@@ -284,7 +265,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         token,
         isRestoring,
         login,
-        register,
         googleLogin,
         logout,
         updateUser,

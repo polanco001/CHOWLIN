@@ -1,3 +1,4 @@
+import SettingsModal from "@/components/SettingsModal";
 import VendorDetailModal from "@/components/VendorDetailModal";
 import { useAuth } from "@/context/AuthContext";
 import { Ad, api, API_BASE_URL, Vendor, Zone } from "@/services/api";
@@ -5,7 +6,7 @@ import { Theme, useTheme } from "@/theme/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Dimensions,
   Image,
@@ -72,56 +73,93 @@ export default function HomeScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [adsFailed, setAdsFailed] = useState(false);
+  const [zonesError, setZonesError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [zone, setZone] = useState(DEFAULT_ZONE);
   const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Prevent requests from an old screen visit or an older refresh
+  // from overwriting newer data.
+  const isFocusedRef = useRef(false);
+  const contentRequestRef = useRef(0);
 
   const firstName = user?.name?.split(" ")[0] ?? "Hii";
   const initial = user?.name?.charAt(0)?.toUpperCase() ?? "?";
 
+  /**
+   * Load vendors and ads at the same time.
+   *
+   * Each result updates the screen independently, so the app does not
+   * have to wait for ads before displaying vendors, or vice versa.
+   */
   const load = useCallback(async () => {
+    const requestId = ++contentRequestRef.current;
+
+    const isCurrentRequest = () =>
+      isFocusedRef.current && requestId === contentRequestRef.current;
+
     setError("");
 
-    try {
-      const vendorsRes = await api.getVendors();
+    const vendorsTask = (async () => {
+      try {
+        const vendorsRes = await api.getVendors();
 
-      if (vendorsRes.success) {
-        setVendors(
-          vendorsRes.data.vendors.filter(
-            (vendor) => vendor.isVerified !== false,
-          ),
-        );
-      } else {
+        if (!isCurrentRequest()) return;
+
+        if (vendorsRes.success) {
+          setVendors(
+            vendorsRes.data.vendors.filter(
+              (vendor) => vendor.isVerified !== false,
+            ),
+          );
+        } else {
+          setVendors([]);
+          setError(vendorsRes.message ?? "Could not load vendors.");
+        }
+      } catch {
+        if (!isCurrentRequest()) return;
+
         setVendors([]);
-        setError(vendorsRes.message ?? "Could not load vendors.");
+        setError("Could not load vendors.");
       }
-    } catch {
-      setVendors([]);
-      setError("Could not load vendors.");
-    }
+    })();
 
-    try {
-      const adsRes = await api.getAds();
+    const adsTask = (async () => {
+      try {
+        const adsRes = await api.getAds();
 
-      if (adsRes.success) {
-        setAds(adsRes.data.ads);
-      } else {
+        if (!isCurrentRequest()) return;
+
+        if (adsRes.success) {
+          setAds(adsRes.data.ads);
+          setAdsFailed(false);
+        } else {
+          setAds([]);
+          setAdsFailed(true);
+        }
+      } catch {
+        if (!isCurrentRequest()) return;
+
         setAds([]);
+        setAdsFailed(true);
       }
-    } catch {
-      setAds([]);
-    }
+    })();
+
+    await Promise.all([vendorsTask, adsTask]);
   }, []);
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
 
-      const initialize = async () => {
-        setLoading(true);
+      isFocusedRef.current = true;
 
+      const initializeZones = async () => {
         try {
           const [storedZone, zonesRes] = await Promise.all([
             AsyncStorage.getItem(ZONE_STORAGE_KEY),
@@ -132,7 +170,9 @@ export default function HomeScreen() {
 
           if (zonesRes.success) {
             const availableZones = zonesRes.data.zones;
+
             setZones(availableZones);
+            setZonesError(false);
 
             const savedZone = availableZones.find(
               (item) =>
@@ -149,6 +189,7 @@ export default function HomeScreen() {
             }
           } else {
             setZones([]);
+            setZonesError(true);
 
             if (storedZone?.trim()) {
               setZone(storedZone.trim());
@@ -156,12 +197,21 @@ export default function HomeScreen() {
               setZone(DEFAULT_ZONE);
             }
           }
-
-          await load();
         } catch {
-          if (active) {
-            setError("Could not initialize the home screen.");
-          }
+          if (!active) return;
+
+          setZones([]);
+          setZonesError(true);
+          setError("Could not initialize the home screen.");
+        }
+      };
+
+      const initialize = async () => {
+        setLoading(true);
+
+        try {
+          // Zones and local storage now load alongside vendors and ads.
+          await Promise.all([initializeZones(), load()]);
         } finally {
           if (active) {
             setLoading(false);
@@ -173,8 +223,12 @@ export default function HomeScreen() {
 
       return () => {
         active = false;
+        isFocusedRef.current = false;
+
+        // Invalidate any content request still running after leaving Home.
+        contentRequestRef.current += 1;
       };
-    }, [load, user?.lastZone]),
+    }, [load, user?.lastZone, reloadKey]),
   );
 
   const onRefresh = async () => {
@@ -208,6 +262,23 @@ export default function HomeScreen() {
       .sort((a, b) => Number(b.isPopular) - Number(a.isPopular))
       .slice(0, 8);
   }, [vendors, zone]);
+
+  const searching = searchQuery.trim().length > 0;
+
+  // The list under the banners: search results while the person is
+  // searching, vendors in their zone otherwise, and every vendor when
+  // their zone has none, so the screen is never silently empty.
+  const railVendors = searching
+    ? filtered
+    : recommended.length > 0
+      ? recommended
+      : vendors.slice(0, 12);
+
+  const railTitle = searching
+    ? "SEARCH RESULTS"
+    : recommended.length > 0
+      ? "POPULAR NEAR YOU"
+      : "ALL VENDORS";
 
   const handleZonePicked = async (selectedZone: Zone) => {
     setZone(selectedZone.name);
@@ -274,7 +345,13 @@ export default function HomeScreen() {
               )}
             </Pressable>
 
-            <Pressable style={styles.settingsBtn}>
+            <Pressable
+              style={styles.settingsBtn}
+              onPress={() => setSettingsOpen(true)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Open settings"
+            >
               <Ionicons name="settings" size={18} color="#FFF" />
             </Pressable>
           </View>
@@ -320,6 +397,23 @@ export default function HomeScreen() {
         {error ? (
           <View style={styles.errorContainer}>
             <Text style={styles.errorText}>{error}</Text>
+
+            <Pressable
+              style={styles.retryBtn}
+              onPress={() => setReloadKey((key) => key + 1)}
+              accessibilityRole="button"
+              accessibilityLabel="Try loading again"
+            >
+              <Text style={styles.retryText}>Try again</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {!loading && !error && adsFailed ? (
+          <View style={styles.errorContainer}>
+            <Text style={styles.noteText}>
+              Featured offers could not load. Pull down to refresh.
+            </Text>
           </View>
         ) : null}
 
@@ -330,7 +424,18 @@ export default function HomeScreen() {
             contentContainerStyle={styles.catRow}
           >
             {CATEGORIES.map((category) => (
-              <Pressable key={category.name} style={styles.catItem}>
+              <Pressable
+                key={category.name}
+                style={styles.catItem}
+                onPress={() =>
+                  router.navigate({
+                    pathname: "/(tabs)/explore",
+                    params: { q: category.name },
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={`Browse ${category.name}`}
+              >
                 <View style={styles.catCircle}>
                   <Image
                     source={{ uri: category.image }}
@@ -391,12 +496,33 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {recommended.length > 0 && (
+        {!loading &&
+        !error &&
+        !searching &&
+        vendors.length > 0 &&
+        recommended.length === 0 ? (
+          <View style={styles.errorContainer}>
+            <Text style={styles.noteText}>
+              No vendors in {zone} yet. Showing all vendors.
+            </Text>
+          </View>
+        ) : null}
+
+        {railVendors.length > 0 && (
           <View style={styles.block}>
             <View style={styles.sectionHead}>
-              <Text style={styles.sectionLabel}>POPULAR NEAR YOU</Text>
+              <Text style={styles.sectionLabel}>{railTitle}</Text>
 
-              <Text style={styles.sectionAction}>See all</Text>
+              {!searching && recommended.length > 0 ? (
+                <Pressable
+                  onPress={() => router.navigate("/(tabs)/explore")}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="See all vendors"
+                >
+                  <Text style={styles.sectionAction}>See all</Text>
+                </Pressable>
+              ) : null}
             </View>
 
             <ScrollView
@@ -404,7 +530,7 @@ export default function HomeScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.railRow}
             >
-              {recommended.map((vendor) => (
+              {railVendors.map((vendor) => (
                 <Pressable
                   key={vendor._id}
                   style={styles.railCard}
@@ -422,16 +548,22 @@ export default function HomeScreen() {
                   <Text style={styles.railMetaText}>
                     {vendor.rating} ★ • {vendor.time} min
                   </Text>
+
+                  {vendor.isOpen === false ? (
+                    <Text style={styles.railClosed}>Closed</Text>
+                  ) : null}
                 </Pressable>
               ))}
             </ScrollView>
           </View>
         )}
 
-        {!loading && filtered.length === 0 && (
+        {!loading && !error && filtered.length === 0 && (
           <View style={styles.emptyContainer}>
             <Text style={styles.emptyText}>
-              No vendors found for this search.
+              {searching
+                ? "No vendors found for this search."
+                : "No vendors are available yet."}
             </Text>
           </View>
         )}
@@ -441,6 +573,11 @@ export default function HomeScreen() {
         vendorId={selectedVendorId}
         vendor={selectedVendor}
         onClose={() => setSelectedVendorId(null)}
+      />
+
+      <SettingsModal
+        visible={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
       />
 
       <Modal
@@ -475,7 +612,9 @@ export default function HomeScreen() {
               ))
             ) : (
               <Text style={styles.emptyText}>
-                No delivery zones are currently available.
+                {zonesError
+                  ? "Delivery zones could not load. Check your connection and try again."
+                  : "No delivery zones are currently available."}
               </Text>
             )}
           </View>
@@ -714,6 +853,12 @@ function createStyles(t: Theme) {
       color: "#6B7280",
       fontWeight: "500",
     },
+    railClosed: {
+      fontSize: 11,
+      color: "#B91C1C",
+      fontWeight: "700",
+      marginTop: 2,
+    },
     zoneSheet: {
       flex: 1,
       backgroundColor: t.background,
@@ -745,6 +890,25 @@ function createStyles(t: Theme) {
     errorText: {
       color: "#B91C1C",
       fontSize: 13,
+    },
+    noteText: {
+      color: "#6B7280",
+      fontSize: 13,
+    },
+    retryBtn: {
+      alignSelf: "flex-start",
+      marginTop: 10,
+      paddingHorizontal: 20,
+      height: 40,
+      borderRadius: 10,
+      backgroundColor: t.primary,
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    retryText: {
+      color: "#FFFFFF",
+      fontSize: 13,
+      fontWeight: "800",
     },
     emptyContainer: {
       padding: 20,

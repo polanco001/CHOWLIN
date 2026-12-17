@@ -28,8 +28,8 @@ export default function MoreScreen() {
       {
         text: "Log out",
         style: "destructive",
-        onPress: () => {
-          logout();
+        onPress: async () => {
+          await logout();
           router.replace("/");
         },
       },

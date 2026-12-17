@@ -295,6 +295,7 @@ export class OrdersService {
     customerId: string,
     orderId: string,
     reason?: string,
+    notes?: string,
   ) {
     const result = await this.call(
       'cancel_order',
@@ -306,16 +307,22 @@ export class OrdersService {
     );
 
     // Needs the cancellation_reason column from the migration file.
+    // Try reason+notes first; fall back to the plain reason id so the
+    // save still works if the column is an enum or has a constraint.
     if (reason) {
-      const { error } = await this.supabase.admin
-        .from('orders')
-        .update({ cancellation_reason: reason })
-        .eq('id', orderId)
-        .eq('customer_id', customerId);
+      const candidates = notes ? [`${reason}: ${notes}`, reason] : [reason];
 
-      if (error) {
+      for (const value of candidates) {
+        const { error } = await this.supabase.admin
+          .from('orders')
+          .update({ cancellation_reason: value })
+          .eq('id', orderId)
+          .eq('customer_id', customerId);
+
+        if (!error) return result;
+
         this.logger.warn(
-          `Could not save cancellation reason: ${error.message}`,
+          `Could not save cancellation reason for order ${orderId}: ${error.message}`,
         );
       }
     }

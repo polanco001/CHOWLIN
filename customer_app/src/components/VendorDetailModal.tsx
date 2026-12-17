@@ -78,10 +78,20 @@ export default function VendorDetailModal({
     };
   }, [vendorId, reloadKey]);
 
+  const isClosed = vendor?.isOpen === false;
+
   const getQty = (id: string) => cart.find((c) => c.id === id)?.quantity ?? 0;
 
   const handleAdd = (item: MenuItem) => {
     if (!vendor) return;
+
+    if (isClosed) {
+      Alert.alert(
+        "Vendor is closed",
+        `${vendor.name} is not accepting orders right now.`,
+      );
+      return;
+    }
 
     const payload = {
       id: item._id,
@@ -172,6 +182,16 @@ export default function VendorDetailModal({
               </View>
             )}
 
+            {isClosed && (
+              <View style={styles.closedBanner}>
+                <Ionicons name="time-outline" size={16} color="#8A5A12" />
+                <Text style={styles.closedBannerText}>
+                  This vendor is closed right now. You can browse the menu, but
+                  ordering is unavailable.
+                </Text>
+              </View>
+            )}
+
             <View style={styles.menuList}>
               {items.length === 0 && (
                 <Text style={styles.emptyText}>
@@ -202,8 +222,13 @@ export default function VendorDetailModal({
 
                     {qty === 0 ? (
                       <Pressable
-                        style={styles.addBtn}
+                        style={[
+                          styles.addBtn,
+                          isClosed && styles.addBtnDisabled,
+                        ]}
                         onPress={() => handleAdd(item)}
+                        disabled={isClosed}
+                        accessibilityLabel={`Add ${item.name}`}
                       >
                         <Ionicons name="add" size={20} color="#FFFFFF" />
                       </Pressable>
@@ -221,13 +246,18 @@ export default function VendorDetailModal({
                         </Pressable>
                         <Text style={styles.qtyText}>{qty}</Text>
                         <Pressable
-                          style={styles.qtyBtn}
+                          style={[
+                            styles.qtyBtn,
+                            isClosed && styles.qtyBtnDisabled,
+                          ]}
                           onPress={() => handleAdd(item)}
+                          disabled={isClosed}
+                          accessibilityLabel={`Add another ${item.name}`}
                         >
                           <Ionicons
                             name="add"
                             size={16}
-                            color={theme.primary}
+                            color={isClosed ? theme.textLight : theme.primary}
                           />
                         </Pressable>
                       </View>
@@ -332,6 +362,24 @@ function createStyles(t: Theme) {
       fontWeight: "600",
     },
 
+    closedBanner: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 8,
+      marginHorizontal: 20,
+      marginBottom: 16,
+      padding: 12,
+      borderRadius: 12,
+      backgroundColor: "#FDF5E6",
+    },
+    closedBannerText: {
+      flex: 1,
+      fontSize: 13,
+      lineHeight: 19,
+      color: "#8A5A12",
+      fontWeight: "600",
+    },
+
     menuList: { paddingHorizontal: 20 },
     menuItem: {
       flexDirection: "row",
@@ -370,6 +418,8 @@ function createStyles(t: Theme) {
       justifyContent: "center",
       alignItems: "center",
     },
+    addBtnDisabled: { backgroundColor: t.textLight },
+    qtyBtnDisabled: { opacity: 0.4 },
     qtyRow: { flexDirection: "row", alignItems: "center", gap: 8 },
     qtyBtn: {
       width: 28,
